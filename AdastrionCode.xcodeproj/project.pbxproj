@@ -1,0 +1,198 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		AC0000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				TargetAttributes = {
+					AC0000000000000000000006 = {CreatedOnToolsVersion = 16.0; };
+					AC0000000000000000000007 = {CreatedOnToolsVersion = 16.0; TestTargetID = AC0000000000000000000006; };
+				};
+			};
+			buildConfigurationList = AC0000000000000000000028;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = AC0000000000000000000002;
+			packageReferences = (AC000000000000000000000F);
+			productRefGroup = AC0000000000000000000005;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (AC0000000000000000000006, AC0000000000000000000007);
+		};
+		AC0000000000000000000002 = {isa = PBXGroup; children = (AC0000000000000000000003, AC0000000000000000000004, AC0000000000000000000005); sourceTree = "<group>"; };
+		AC0000000000000000000003 = {isa = PBXGroup; children = (AC000000000000000000000A, AC000000000000000000000B, AC000000000000000000000C); path = App; sourceTree = "<group>"; };
+		AC0000000000000000000004 = {isa = PBXGroup; children = (AC000000000000000000000D); path = Tests; sourceTree = "<group>"; };
+		AC0000000000000000000005 = {isa = PBXGroup; children = (AC0000000000000000000008, AC0000000000000000000009); name = Products; sourceTree = "<group>"; };
+		AC0000000000000000000006 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000029;
+			buildPhases = (AC000000000000000000001B, AC000000000000000000001C, AC000000000000000000001D);
+			buildRules = ();
+			dependencies = ();
+			name = AdastrionCode;
+			packageProductDependencies = (AC000000000000000000000E);
+			productName = AdastrionCode;
+			productReference = AC0000000000000000000008;
+			productType = "com.apple.product-type.application";
+		};
+		AC0000000000000000000007 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC000000000000000000002A;
+			buildPhases = (AC000000000000000000001E, AC000000000000000000001F, AC0000000000000000000020);
+			buildRules = ();
+			dependencies = (AC0000000000000000000023);
+			name = AdastrionCodeUITests;
+			productName = AdastrionCodeUITests;
+			productReference = AC0000000000000000000009;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		AC0000000000000000000023 = {isa = PBXTargetDependency; target = AC0000000000000000000006; targetProxy = AC0000000000000000000024; };
+		AC0000000000000000000024 = {isa = PBXContainerItemProxy; containerPortal = AC0000000000000000000001; proxyType = 1; remoteGlobalIDString = AC0000000000000000000006; remoteInfo = AdastrionCode; };
+		AC000000000000000000000F = {isa = XCLocalSwiftPackageReference; relativePath = Packages/AdastrionClient; };
+		AC000000000000000000000E = {isa = XCSwiftPackageProductDependency; package = AC000000000000000000000F; productName = AdastrionClient; };
+		AC0000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdastrionCode.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdastrionCodeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdastrionCodeApp.swift; sourceTree = "<group>"; };
+		AC000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
+		AC000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AC000000000000000000000D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdastrionCodeUITests.swift; sourceTree = "<group>"; };
+		AC0000000000000000000014 = {isa = PBXBuildFile; fileRef = AC000000000000000000000A; };
+		AC0000000000000000000015 = {isa = PBXBuildFile; fileRef = AC000000000000000000000B; };
+		AC0000000000000000000016 = {isa = PBXBuildFile; fileRef = AC000000000000000000000C; };
+		AC0000000000000000000017 = {isa = PBXBuildFile; fileRef = AC000000000000000000000D; };
+		AC0000000000000000000018 = {isa = PBXBuildFile; productRef = AC000000000000000000000E; };
+		AC000000000000000000001B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000014, AC0000000000000000000015); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000016); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001E = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000017); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC0000000000000000000020 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC0000000000000000000028 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC0000000000000000000032, AC0000000000000000000033);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000032 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AC0000000000000000000033 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		AC0000000000000000000029 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC0000000000000000000034, AC0000000000000000000035);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000034 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Adastrion Code";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			};
+			name = Debug;
+		};
+		AC0000000000000000000035 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Adastrion Code";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			};
+			name = Release;
+		};
+		AC000000000000000000002A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC0000000000000000000036, AC0000000000000000000037);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000036 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = AdastrionCode;
+			};
+			name = Debug;
+		};
+		AC0000000000000000000037 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = AdastrionCode;
+			};
+			name = Release;
+		};
+	};
+	rootObject = AC0000000000000000000001;
+}

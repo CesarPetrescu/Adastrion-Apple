@@ -1,0 +1,66 @@
+name: Apple clients
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE']
+  pull_request:
+    paths-ignore: ['**.md', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.repository.visibility == 'public'
+    name: ${{ matrix.platform }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [iphone, mac]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Test shared client
+        if: matrix.platform == 'mac'
+        run: swift test --package-path Packages/AdastrionClient
+      - name: Build test package
+        run: bash scripts/build.sh ${{ matrix.platform }}
+      - name: Exercise the offline UI
+        run: bash scripts/test.sh ${{ matrix.platform }}
+      - name: Save packages for local testing
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AdastrionCode-${{ matrix.platform }}
+          path: build/packages/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Export UI test attachments
+        if: always() && !cancelled()
+        run: |
+          for bundle in build/*.xcresult; do
+            if [[ -d "$bundle" ]]; then
+              xcrun xcresulttool export attachments --path "$bundle" --output-path build/attachments
+            fi
+          done
+      - name: Save UI test screenshots
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: UI-${{ matrix.platform }}
+          path: build/attachments/
+          if-no-files-found: ignore
+          retention-days: 1
