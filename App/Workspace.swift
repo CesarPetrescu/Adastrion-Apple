@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import AdastrionClient
+import Foundation
+import Observation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+@MainActor @Observable
+final class Workspace {
+    let api: CoreAPI
+    let account: Record
+    let controller: Controller
+    var onExpiry: () -> Void = {}
+    var chats: [Record] = []
+    var projects: [Record] = []
+    var models: [Record] = []
+    var defaults = Record()
+    var codeModels: [Record] = []
+    var devices: [Record] = []
+    var folders: [Record] = []
+    var codeEnabled = false
+    var admissionOpen = false
+    var selected: String? {
+        didSet {
+            if selected != oldValue { historyTask?.cancel(); timeline = Transcript(); status = "" }
+        }
+    }
+    var watchedDevice: String?
+    var filter = "All"
+    var query = ""
+    var hits = Set<String>()
+    var connected = false
+    var error: String?
+    var loading = true
+    var status = ""
+    var timeline = Transcript()
+    var drafts: [String: PromptDraft] = [:]
+    var sending = Set<String>()
+    var busy = false
+    var historyLoading = false
+    var scrollEvent = 0
+    private var generation = UUID()
+    private var reloadID = UUID()
+    private var frameCount = 0
+    private var historyTask: Task<Void, Never>?
+    private var indexTask: Task<Void, Never>?
+
+    init(api: CoreAPI, account: Record, controller: Controller) {
+        self.api = api
+        self.account = account
+        self.controller = controller
+    }
+
+    var current: Record? { chats.first { $0.id == selected } }
+    func device(_ chat: Record) -> Record? { devices.first { $0.id == chat.execution.text("deviceId") } }
+    func folder(_ chat: Record) -> Record? { folders.first { $0.id == chat.execution.text("workspaceId") } }
+    func canControl(_ chat: Record) -> Bool {
+        guard chat.isCode else { return true }
+        return codeEnabled && controller.supports(device(chat)) && device(chat)?.flag("online") == true
+            && folder(chat)?.flag("appControl") == true && !chat.archived
+            && chat.execution.text("connection") == "online" && chat.execution.number("controllerRevision") != nil
+    }
+
+    func report(_ failure: Error) {
+        if Task.isCancelled || failure is CancellationError || (failure as? URLError)?.code == .cancelled { return }
+        if (failure as? CoreError)?.status == 401 { onExpiry(); return }
+        error = failure.localizedDescription
+    }
+
+    func close() {
+        historyTask?.cancel()
+        indexTask?.cancel()
+        api.close()
+        drafts.removeAll()
+        chats.removeAll()
+        timeline = Transcript()
+    }
+
+    func refresh() async {
+        let request = UUID()
+        reloadID = request
+        defer { if reloadID == request { loading = false } }
+        do {
+            async let list = api.call("/api/chats", query: ["include":"device"])
+            async let groups = api.call("/api/projects")
+            async let options = api.call("/api/models")
+            let (rows, projects, models) = try await (list, groups, options)
+            guard request == reloadID, !Task.isCancelled else { return }
+            self.projects = projects.records("projects")
+            self.models = models.records("models")
+            defaults = models.object("defaults")
+            chats = rows.records("chats").filter { !$0.id.isEmpty }
+            if let id = selected, current == nil { remove(id) }
+            let gate = try await api.call("/api/code/status")
+            guard request == reloadID else { return }
+            codeEnabled = gate.flag("enabled")
+            admissionOpen = gate.flag("admissionOpen")
+            if codeEnabled {
+                async let d = api.call("/api/code/devices")
+                async let w = api.call("/api/code/workspaces")
+                async let m = api.call("/api/code/models")
+                let (computers, directories, choices) = try await (d,w,m)
+                guard request == reloadID, !Task.isCancelled else { return }
+                devices = computers.records("devices")
+                folders = directories.records("workspaces")
+                codeModels = choices.records("models")
+            } else {
+                devices = []; folders = []; codeModels = []
+            }
+        } catch {
+            if request == reloadID {
+                admissionOpen = false
+                devices = []; folders = []
+                report(error)
+            }
+        }
+    }
+
+    func search() async {
+        hits.removeAll()
+        let input = query
+        guard input.count >= 2 else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(350))
+            let result = try await api.call("/api/chats/search", "POST", ["query":String(input.prefix(160))])
+            if !Task.isCancelled && query == input { hits = Set(result.records("matches").map { $0.text("chatId") }) }
+        } catch { report(error) }
+    }
+
+    func update(_ chat: Record) {
+        guard !chat.id.isEmpty else { return }
+        if let index = chats.firstIndex(where: { $0.id == chat.id }) {
+            if let old = chats[index].execution.number("controllerRevision"),
+               let next = chat.execution.number("controllerRevision"), next < old { return }
+            chats[index] = chat
+        } else { chats.insert(chat, at: 0) }
+    }
+
+    func remove(_ id: String) {
+        if selected == id { selected = nil; timeline = Transcript() }
+        drafts[id] = nil
+        chats.removeAll { $0.id == id }
+    }
+
+    func open(_ chat: Record) {
+        query = ""
+        update(chat)
+        selected = chat.id
+    }
+
+    func modify(_ chat: Record, fields: [String: Any]) async {
+        do { update(try await api.call("/api/chats/\(chat.id)", "PATCH", fields).object("chat")) }
+        catch { report(error) }
+    }
+
+    func delete(_ chat: Record) async {
+        do {
+            _ = try await api.call("/api/chats/\(chat.id)", "DELETE")
+            remove(chat.id)
+        } catch { report(error) }
+    }
+
+    func load(_ id: String, older: Bool = false) async {
+        guard selected == id else { return }
+        let stamp = generation, count = frameCount
+        var query = ["limit":"80"]
+        if older, let before = timeline.before { query["before"] = before }
+        historyLoading = true
+        defer { if generation == stamp { historyLoading = false } }
+        do {
+            let response = try await api.call("/api/chats/\(id)", query: query)
+            guard selected == id, stamp == generation, !Task.isCancelled else { return }
+            if count == frameCount && !older { update(response.object("chat")) }
+            timeline.page(response, older: older, acceptState: count == frameCount)
+            if !older { scrollEvent += 1 }
+        } catch {
+            guard stamp == generation, !Task.isCancelled else { return }
+            if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) }
+            report(error)
+        }
+    }
+
+    private func reconcile(_ id: String) {
+        historyTask?.cancel()
+        historyTask = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { await load(id) }
+        }
+    }
+
+    private func indexChanged() {
+        indexTask?.cancel()
+        indexTask = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { await refresh() }
+        }
+    }
+
+    func receive(_ frame: Record) {
+        let type = frame.text("type")
+        let id = frame.text("chatId")
+        switch type {
+        case "chat.updated": update(frame.object("chat"))
+        case "chat.deleted": remove(id)
+        case "projects.changed", "models.changed", "code.device.updated", "code.workspace.updated":
+            if type == "code.device.updated", !frame.flag("online") {
+                if let i = devices.firstIndex(where: { $0.id == frame.text("deviceId") }) {
+                    devices[i] = devices[i].merging(["online":false])
+                }
+            }
+            indexChanged()
+        case "code.session.updated", "code.queue.updated":
+            if let chat = chats.first(where: { $0.id == id }) {
+                let keys = ["controller","controllerRevision","connection","stopUnconfirmed","queue"]
+                let next = chat.execution.merging(frame.fields.filter { keys.contains($0.key) })
+                update(chat.merging(["execution":next.fields]))
+            }
+        case "error", "toast":
+            if type == "error" || frame.text("level") == "error" { error = frame.text("message", "The server rejected this action.") }
+        default: break
+        }
+        guard !id.isEmpty, id == selected else { return }
+        switch type {
+        case "pi", "run.snapshot", "run.state", "ui.request", "ui.resolved":
+            frameCount += 1
+            timeline.frame(frame)
+            scrollEvent += 1
+            if type == "run.state", !timeline.running { reconcile(id) }
+        case "history.changed": reconcile(id)
+        case "command.updated":
+            let command = frame.object("command")
+            if ["failed","rejected"].contains(command.text("state")) { status = command.text("message","Message failed. Check this conversation before retrying.") }
+        default: break
+        }
+    }
+
+    /// The view owns this task. Changing the active conversation or suspending the app
+    /// cancels its socket before any more frames can be applied.
+    func follow(_ id: String?, watching deviceID: String?) async {
+        let stamp = UUID()
+        generation = stamp
+        status = ""
+        connected = false
+        historyTask?.cancel()
+        timeline = Transcript()
+        if let id { historyTask = Task { await load(id) } }
+        var delay = 1
+        while !Task.isCancelled && stamp == generation {
+            do {
+                let socket = try api.socket()
+                socket.resume()
+                defer { socket.cancel(with: .goingAway, reason: nil) }
+                let heartbeat = Task {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .seconds(20))
+                        do { try await socket.sendPing() }
+                        catch { socket.cancel(with: .goingAway, reason: nil); return }
+                    }
+                }
+                defer { heartbeat.cancel() }
+                try await withTaskCancellationHandler {
+                    try await sendFrame(socket, id.map { ["type":"subscribe", "chatId":$0] } ?? ["type":"ping"])
+                    guard !Task.isCancelled, stamp == generation else { return }
+                    connected = true
+                    if delay > 1 { indexChanged(); if let id { reconcile(id) } }
+                    while !Task.isCancelled {
+                        let data: Data
+                        switch try await socket.receive() {
+                        case .data(let bytes): data = bytes
+                        case .string(let value): data = Data(value.utf8)
+                        @unknown default: continue
+                        }
+                        guard !Task.isCancelled, stamp == generation, selected == id else { return }
+                        delay = 1
+                        let frame = try Record(data: data)
+                        if frame.text("type") == "code.watch.ready" {
+                            var watch = ["type":"code.watch","view":"overview"]
+                            if let deviceID { watch = ["type":"code.watch","view":"device","deviceId":deviceID] }
+                            else if let id, current?.isCode == true { watch = ["type":"code.watch","view":"session","chatId":id] }
+                            try await sendFrame(socket, watch)
+                        }
+                        receive(frame)
+                    }
+                } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+            } catch {
+                guard !Task.isCancelled, stamp == generation else { return }
+                connected = false
+                if delay == 1 {
+                    do { _ = try await api.call("/api/auth/me") }
+                    catch let e as CoreError where e.status == 401 { onExpiry(); return }
+                    catch {}
+                }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(20, delay * 2)
+            }
+        }
+    }
+
+    private func sendFrame(_ socket: URLSessionWebSocketTask, _ values: [String:String]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: values)
+        try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+    }
+
+    func edit(_ chat: Record, _ operation: (inout PromptDraft) -> Void) {
+        var draft = drafts[chat.id] ?? PromptDraft()
+        draft.edit(revision: chat.execution.number("controllerRevision"))
+        operation(&draft)
+        drafts[chat.id] = draft
+    }
+
+    func send(_ chat: Record) async {
+        let id = chat.id
+        guard var draft = drafts[id], !draft.empty, !sending.contains(id), canControl(chat) else { return }
+        sending.insert(id)
+        defer { sending.remove(id) }
+        let running = timeline.running
+        let key = draft.key
+        do {
+            for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
+                guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
+                draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
+                if drafts[id]?.key == key { drafts[id] = draft }
+            }
+            guard let latest = chats.first(where: { $0.id == id }), drafts[id]?.key == key else { return }
+            let body = try draft.body(for: latest, controller: controller, device: device(latest), running: running)
+            let result = try await api.call("/api/chats/\(id)/prompt", "POST", body)
+            guard result.flag("ok") else { throw CoreError("Delivery is uncertain. Retry the unchanged draft.") }
+            if drafts[id]?.key == key { drafts[id] = nil }
+            if selected == id { status = ""; reconcile(id) }
+        } catch {
+            report(error)
+            if (error as? CoreError)?.code.hasPrefix("controller_") == true { reconcile(id) }
+        }
+    }
+
+    func action(_ chat: Record, _ endpoint: String, _ body: [String:Any] = [:]) async {
+        guard !busy, canControl(chat) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await api.call("/api/chats/\(chat.id)/\(endpoint)", "POST", body)
+            if selected == chat.id {
+                status = result.text("stop").isEmpty ? "" : "Stop request · \(result.text("stop"))"
+                reconcile(chat.id)
+            }
+        } catch { report(error) }
+    }
+
+    func control(_ chat: Record, take: Bool) async {
+        guard let revision = chat.execution.number("controllerRevision"), canControl(chat), !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let response = try await api.call("/api/code/sessions/\(chat.id)/control", "POST",
+                ["action":take ? "take" : "return","expectedControllerRevision":revision,"client":controller.fields])
+            receive(response.object("session").merging(["type":"code.session.updated"]))
+        } catch { report(error); reconcile(chat.id) }
+    }
+}

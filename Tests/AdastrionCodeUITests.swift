@@ -7,6 +7,18 @@ final class AdastrionCodeUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
+        let demo = app.buttons["Explore offline demo"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["Sign in"].isEnabled)
+        let login = XCTAttachment(screenshot: app.screenshot())
+        login.name = "Sign in"
+        login.lifetime = .keepAlways
+        add(login)
+        #if os(macOS)
+        demo.click()
+        #else
+        demo.tap()
+        #endif
         #if os(iOS)
         let session = app.descendants(matching: .any)["Fix route distance"].firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 10))

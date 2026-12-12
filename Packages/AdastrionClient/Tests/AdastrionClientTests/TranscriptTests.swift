@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import XCTest
+@testable import AdastrionClient
+
+final class TranscriptTests: XCTestCase {
+    let assistant: [String: Any] = ["role": "assistant", "timestamp": 10, "content": [["type":"text", "text":"Hello"]]]
+    func testReconnectionAndHistory() {
+        var t = Transcript()
+        let events: [[String:Any]] = [
+            ["type":"message_start", "message":assistant],
+            ["type":"message_update", "assistantMessageEvent":["type":"text_delta", "delta":"Hel", "contentIndex":0]],
+            ["type":"message_update", "assistantMessageEvent":["type":"text_delta", "delta":"lo", "contentIndex":0]]
+        ]
+        let frame = Record(["type":"run.snapshot", "run":["running":true], "events":events])
+        t.frame(frame)
+        t.frame(frame)
+        XCTAssertEqual(t.posts.map(\.text), ["Hello"])
+        t.frame(Record(["type":"pi", "event":["type":"message_end", "message":assistant]]))
+        t.page(Record(["messages":[["entryId":"e", "message":assistant]], "older":true, "run":["running":false]]))
+        XCTAssertEqual(t.before, "e")
+        XCTAssertTrue(t.live.isEmpty)
+        XCTAssertEqual(t.posts.map(\.text), ["Hello"])
+        t.page(Record(["messages":[["entryId":"a", "message":["role":"user","timestamp":1, "content":"Hi"]]]]), older:true)
+        XCTAssertEqual(t.posts.map(\.text), ["Hi","Hello"])
+    }
+
+    func testQuestionsAndTools() {
+        var t = Transcript()
+        t.frame(Record(["type":"ui.request","request":["method":"confirm","id":"a"]]))
+        XCTAssertEqual(t.questions.first?.id, "a")
+        t.frame(Record(["type":"ui.resolved","id":"a"]))
+        XCTAssertTrue(t.questions.isEmpty)
+        for event in ["tool_execution_start", "tool_execution_update", "tool_execution_end"] {
+            t.frame(Record(["type":"pi","event":["type":event,"toolCallId":"a","toolName":"read",
+                 "result":["content":[["type":"text","text":"done"]]]]]))
+        }
+        XCTAssertEqual(t.posts.map(\.text), ["done"])
+    }
+
+    func testDeviceAdmissionAndStableRetry() throws {
+        var d = PromptDraft()
+        let c = Controller(kind:"ios", id:"a")
+        let device = Record(["id":"mac","online":true,"appleControl":true])
+        let chat = Record(["execution":["kind":"device","deviceId":"mac","controllerRevision":4]])
+        d.edit(revision: 3)
+        d.text = "Hello"
+        XCTAssertThrowsError(try d.body(for:chat,controller:c,device:device,running:false))
+        d.review(revision:4)
+        let key = d.key
+        for _ in 0..<2 {
+            let input = try d.body(for:chat,controller:c,device:device,running:false)
+            XCTAssertEqual(input["clientId"] as? String, key)
+            XCTAssertEqual(input["expectedControllerRevision"] as? Int, 4)
+        }
+        XCTAssertThrowsError(try d.body(for:chat,controller:c,device:device.merging(["appleControl":false]),running:false))
+        XCTAssertThrowsError(try d.body(for:chat,controller:c,device:device.merging(["online":false]),running:false))
+        let held = chat.merging(["execution":chat.execution.merging(["controller":["kind":"web","id":"a"]]).fields])
+        XCTAssertThrowsError(try d.body(for:held,controller:c,device:device,running:false))
+        d.files = [DraftFile(name:"notes.md",data:Data(),image:false)]
+        XCTAssertThrowsError(try d.body(for:chat,controller:c,device:device,running:false))
+    }
+
+    func testCredentialsStayOnOrigin() throws {
+        for s in ["http://example.org", "https://alice@example.org", "https://example.org/path", "https://example.org?q=x"] {
+            XCTAssertThrowsError(try Origin(s))
+        }
+        let api = CoreAPI(origin: try Origin("https://example.org:8443/"), cookie:"fixture")
+        XCTAssertThrowsError(try api.request("//other.org"))
+        let req = try api.request("/api/ws",query:["path":"a+b"],socket:true)
+        XCTAssertEqual(req.url?.absoluteString,"wss://example.org:8443/api/ws?path=a%2Bb")
+        XCTAssertEqual(req.value(forHTTPHeaderField:"Cookie"),"ac_session=fixture")
+    }
+}

@@ -5,18 +5,16 @@ import AdastrionClient
 @main
 struct AdastrionCodeApp: App {
     var body: some Scene {
-        WindowGroup {
-            WorkspaceView()
-                .tint(.indigo)
-                #if os(macOS)
-                .frame(minWidth: 720, minHeight: 520)
-                #endif
-        }
         #if os(macOS)
+        Window("Adastrion Code", id: "main") {
+            AccountView().tint(.indigo).frame(minWidth: 720, minHeight: 520)
+        }
         .defaultSize(width: 1040, height: 730)
         .commands {
             SidebarCommands()
         }
+        #else
+        WindowGroup { AccountView().tint(.indigo) }
         #endif
     }
 }

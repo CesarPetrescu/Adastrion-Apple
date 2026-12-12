@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+
+public struct DraftFile: Identifiable {
+    public let id = UUID()
+    public let name: String
+    public let data: Data
+    public let image: Bool
+    public var uploadedName: String?
+    public init(name: String, data: Data, image: Bool) {
+        self.name = name
+        self.data = data
+        self.image = image
+    }
+}
+
+public struct Controller {
+    public let kind: String
+    public let id: String
+    public init(kind: String, id: String) {
+        self.kind = kind
+        self.id = id
+    }
+    public var fields: [String: String] { ["kind": kind, "id": id] }
+    public func owns(_ holder: Record) -> Bool { holder.text("kind") == kind && holder.id == id }
+    public func supports(_ device: Record?) -> Bool {
+        ["ios", "macos"].contains(kind) && device?.flag("appleControl") == true
+    }
+}
+
+public struct PromptDraft {
+    public private(set) var key = UUID().uuidString
+    public var text = ""
+    public var files: [DraftFile] = []
+    public private(set) var revision: Int?
+    public var followUp = false
+    public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
+    public init() {}
+
+    public mutating func edit(revision: Int?) {
+        if empty { self.revision = revision }
+        key = UUID().uuidString
+    }
+
+    public mutating func review(revision: Int?) {
+        self.revision = revision
+        key = UUID().uuidString
+    }
+
+    public func body(for chat: Record, controller: Controller, device: Record?, running: Bool) throws -> [String: Any] {
+        guard !empty else { throw CoreError("Type a message or add a photo.") }
+        var body: [String: Any] = ["text": text, "clientId": key]
+        if running { body["behavior"] = followUp ? "followUp" : "steer" }
+        if chat.isCode {
+            guard controller.supports(device), device?.id == chat.execution.text("deviceId"),
+                  device?.flag("online") == true, !chat.archived else {
+                throw CoreError("This Code session is read-only.")
+            }
+            guard let revision, revision == chat.execution.number("controllerRevision") else {
+                throw CoreError("Session control changed. Review the current controller before sending.")
+            }
+            let holder = chat.execution.object("controller")
+            guard holder.id.isEmpty || controller.owns(holder) else { throw CoreError("Take control before sending.") }
+            body["client"] = controller.fields
+            body["expectedControllerRevision"] = revision
+        }
+        let photos = files.filter(\.image)
+        let docs = files.filter { !$0.image }
+        guard photos.count <= 8, docs.count <= 10,
+              photos.reduce(0, { $0 + $1.data.count }) <= 22 * 1024 * 1024 else {
+            throw CoreError("Send fewer attachments in this message.")
+        }
+        if !photos.isEmpty {
+            body["images"] = photos.map { ["data": $0.data.base64EncodedString(), "mimeType": "image/jpeg"] }
+        }
+        if !docs.isEmpty {
+            guard !chat.isCode else { throw CoreError("Code messages only support images.") }
+            let names = docs.compactMap(\.uploadedName)
+            guard names.count == docs.count else { throw CoreError("Some files still need uploading.") }
+            body["attachments"] = names
+        }
+        return body
+    }
+}

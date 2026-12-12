@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AdastrionClient
+
+struct ConversationView: View {
+    @Bindable var workspace: Workspace
+    let chat: Record
+    @State private var inspector = false
+    @State private var settings = false
+    @State private var follow = true
+    @State private var preview: DraftFile?
+    private var draft: PromptDraft { workspace.drafts[chat.id] ?? PromptDraft() }
+    private var execution: Record { chat.execution }
+    private var holder: Record { execution.object("controller") }
+    private var mine: Bool { workspace.controller.owns(holder) }
+    private var available: Bool { !chat.managed && workspace.canControl(chat) }
+    private var running: Bool { workspace.timeline.running || chat.text("status") == "running" }
+    private var stale: Bool { chat.isCode && !draft.empty && draft.revision != execution.number("controllerRevision") }
+
+    var body: some View {
+        VStack(spacing:0) {
+            if chat.isCode { codeBar }
+            if !workspace.connected { Text("Reconnecting…").font(.caption).foregroundStyle(.secondary) }
+            if !workspace.status.isEmpty { Text(workspace.status).font(.caption).padding(6) }
+            transcript
+            Divider()
+            if let question = workspace.timeline.questions.first, available {
+                QuestionView(workspace:workspace,chat:chat,question:question).id(question.id)
+            } else if available && (holder.id.isEmpty || mine) {
+                composer
+            } else {
+                VStack(spacing:6) {
+                    Text(readOnlyReason).font(.callout).multilineTextAlignment(.center)
+                    Link("Open in Adastrion on the web", destination: workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id))
+                }.padding()
+            }
+        }
+        .navigationTitle(chat.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            if running && available {
+                Button("Stop",systemImage:"stop.circle") { Task { await workspace.action(chat,"abort") } }
+                    .disabled(workspace.busy)
+            }
+            if chat.isCode {
+                Button("Files and changes",systemImage:"doc.text.magnifyingglass") { inspector = true }
+            }
+            Menu {
+                Text(chat.text("model"))
+                Text(chat.text("harness").uppercased())
+                if available { Button("Chat settings") { settings = true } }
+                Button("Reload conversation") { Task { await workspace.load(chat.id) } }
+                Toggle("Follow new messages",isOn:$follow)
+            } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
+        }
+        .sheet(isPresented:$inspector) {
+            NavigationStack { FileInspector(workspace:workspace,chat:chat) }
+                #if os(macOS)
+                .frame(minWidth:540,minHeight:520)
+                #endif
+        }
+        .sheet(isPresented:$settings) {
+            NavigationStack {
+                ChatForm(workspace:workspace,projectID:chat.text("projectId"),chat:chat,createProject:false) { response in
+                    if let response { workspace.update(response) }
+                    settings = false
+                }
+            }
+            #if os(macOS)
+            .frame(width:500,height:470)
+            #endif
+        }
+        .sheet(item:$preview) { item in
+            VStack {
+                ImagePreview(data:item.data)
+                Button("Done") { preview = nil }.padding()
+            }
+            #if os(macOS)
+            .frame(width:600,height:500)
+            #endif
+        }
+    }
+
+    private var readOnlyReason: String {
+        if chat.managed { return "This conversation is managed by its task." }
+        if chat.archived { return "Archived Code session" }
+        if workspace.device(chat)?.flag("online") != true { return "Computer offline. Reconnect it to continue." }
+        if workspace.folder(chat)?.flag("appControl") != true { return "Turn on App control in this folder on the computer." }
+        if !workspace.controller.supports(workspace.device(chat)) { return "Apple control requires an updated server and Code companion." }
+        if !holder.id.isEmpty && !mine { return "Take control to send a message." }
+        return "Waiting for the Code session to reconnect."
+    }
+
+    private var codeBar: some View {
+        HStack {
+            VStack(alignment:.leading,spacing:4) {
+                Text([workspace.device(chat)?.text("name"), workspace.folder(chat)?.text("name")].compactMap{$0}.joined(separator:" / "))
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                HStack {
+                    Text(execution.text("connection","Unknown").capitalized)
+                    Text(mine ? "You have control" : holder.id.isEmpty ? "No controller" : "\(holder.text("kind").capitalized) has control")
+                }.font(.caption).foregroundStyle(.secondary)
+                if execution.flag("stopUnconfirmed") { Text("Stop unconfirmed. Work may still be running.").foregroundStyle(.orange) }
+                if let ahead = execution.object("queue").number("ahead") { Text("Queued · \(ahead) ahead") }
+            }
+            Spacer()
+            if available {
+                Button(mine ? "Return control" : "Take control") { Task { await workspace.control(chat,take:!mine) } }
+                    .buttonStyle(.bordered).disabled(workspace.busy)
+            }
+        }.padding(12).background(.bar)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:20) {
+                    if workspace.timeline.before != nil {
+                        Button("Load earlier messages") { Task { follow = false; await workspace.load(chat.id,older:true) } }
+                    }
+                    if workspace.historyLoading { ProgressView() }
+                    let posts = workspace.timeline.posts
+                    if posts.isEmpty && !workspace.historyLoading {
+                        ContentUnavailableView("Start the conversation",systemImage:"bubble.left.and.bubble.right",
+                            description:Text(chat.text("model")))
+                    }
+                    ForEach(posts) { post in
+                        PostView(api:workspace.api,post:post)
+                    }
+                    if running {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(workspace.timeline.activity.isEmpty ? "Working…" : workspace.timeline.activity.capitalized)
+                        }.foregroundStyle(.secondary)
+                    }
+                    if !chat.text("lastError").isEmpty { Text(chat.text("lastError")).foregroundStyle(.red) }
+                    Color.clear.frame(height:1).id("end")
+                }
+                .frame(maxWidth:780,alignment:.leading).padding(18).frame(maxWidth:.infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of:workspace.scrollEvent) { _,_ in if follow { reader.scrollTo("end",anchor:.bottom) } }
+            .onChange(of:follow) { _,enabled in if enabled { reader.scrollTo("end",anchor:.bottom) } }
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if stale {
+                Button("Control changed · Review and keep this draft") {
+                    workspace.drafts[chat.id]?.review(revision:execution.number("controllerRevision"))
+                }
+            }
+            if running {
+                Picker("Delivery",selection:Binding(get:{draft.followUp},set:{ value in workspace.edit(chat) { $0.followUp = value } })) {
+                    Text("Steer now").tag(false)
+                    Text("Follow up").tag(true)
+                }.pickerStyle(.segmented)
+            }
+            if !draft.files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(draft.files) { file in
+                            HStack {
+                                if file.image {
+                                    Button { preview = file } label: { ImagePreview(data:file.data).frame(width:64,height:56) }
+                                        .buttonStyle(.plain)
+                                } else { Label(file.name,systemImage:"doc").lineLimit(1) }
+                                Button { workspace.edit(chat) { $0.files.removeAll { $0.id == file.id } } }
+                                    label: { Image(systemName:"xmark.circle.fill").frame(width:28,height:36) }
+                                    .accessibilityLabel("Remove \(file.name)")
+                            }.padding(5).background(.quaternary,in:RoundedRectangle(cornerRadius:10))
+                        }
+                    }
+                }
+            }
+            HStack(alignment:.bottom, spacing:6) {
+                AttachmentButton(workspace:workspace,chat:chat)
+                TextField("Message",text:Binding(get:{draft.text}, set:{ text in workspace.edit(chat) { $0.text = text } }),axis:.vertical)
+                    .lineLimit(1...6).textFieldStyle(.plain).padding(12)
+                    .background(.quaternary.opacity(0.55),in:RoundedRectangle(cornerRadius:15))
+                Button {
+                    follow = true
+                    Task { await workspace.send(chat) }
+                } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:32)).frame(width:44,height:44) }
+                    .keyboardShortcut(.return,modifiers:.command)
+                    .buttonStyle(.borderless).accessibilityLabel("Send")
+                    .disabled(draft.empty || stale || !workspace.connected)
+            }
+            if workspace.sending.contains(chat.id) { ProgressView("Sending…").controlSize(.small) }
+        }
+        .disabled(workspace.sending.contains(chat.id))
+        .frame(maxWidth:780).padding(12)
+    }
+}
+
+private struct QuestionView: View {
+    var workspace: Workspace
+    let chat: Record
+    let question: Record
+    @State private var answer = ""
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:10) {
+                Text(question.text("title","Question")).font(.headline)
+                if !question.text("message").isEmpty { Text(question.text("message")) }
+                if question.object("supervision").text("state") == "supervisor" {
+                    Button("Answer myself") { Task { await workspace.action(chat,"questions/\(question.id)/take") } }
+                } else {
+                    switch question.text("method") {
+                    case "confirm":
+                        HStack {
+                            Button("Yes") { respond(["confirmed":true]) }
+                            Button("No") { respond(["confirmed":false]) }
+                        }
+                    case "select":
+                        ForEach(question.strings("options"),id:\.self) { option in
+                            Button(option) { respond(["value":option]) }
+                        }
+                    default:
+                        TextField(question.text("placeholder","Your answer"),text:$answer,axis:.vertical)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Submit") { respond(["value":answer]) }.disabled(answer.isEmpty)
+                    }
+                    Button("Cancel question") { respond(["cancelled":true]) }
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding()
+        }.frame(maxHeight:230).buttonStyle(.bordered).disabled(workspace.busy)
+        .onAppear { answer = question.text("prefill") }
+    }
+
+    private func respond(_ values: [String:Any]) {
+        Task { await workspace.action(chat,"ui-response",values.merging(["id":question.id]) { a,_ in a }) }
+    }
+}
+
+private struct PostView: View {
+    let api: CoreAPI
+    let post: Post
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            if !post.tool.isEmpty {
+                DisclosureGroup(post.tool) {
+                    Text(verbatim:post.text).font(.system(.caption,design:.monospaced))
+                        .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+                }.padding(10).background(.quaternary.opacity(0.4),in:RoundedRectangle(cornerRadius:10))
+            } else {
+                Label(post.role == "user" ? "You" : post.role == "assistant" ? "Adastrion" : post.role.capitalized,
+                      systemImage:post.role == "user" ? "person" : "sparkles")
+                    .foregroundStyle(post.role == "user" ? Color.secondary : Color.indigo).font(.subheadline.bold())
+                ForEach(Array(post.photos.enumerated()),id:\.offset) { _,photo in
+                    ConversationImage(api:api,source:photo)
+                }
+                if !post.text.isEmpty {
+                    FormattedText(text:post.text).foregroundStyle(post.failed ? Color.red : Color.primary)
+                }
+            }
+        }
+    }
+}
+
+private struct ConversationImage: View {
+    let api: CoreAPI
+    let source: String
+    @State private var data: Data?
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let data { ImagePreview(data:data).frame(maxHeight:280).clipShape(RoundedRectangle(cornerRadius:12)) }
+            else if failed { Label("Image unavailable",systemImage:"photo") }
+            else { ProgressView() }
+        }.task(id:source) {
+            if source.hasPrefix("/") { data = try? await api.image(source) }
+            else { data = Data(base64Encoded:source) }
+            failed = data == nil
+        }
+    }
+}
+
+private struct FormattedText: View {
+    let text: String
+    var body: some View {
+        let sections = text.components(separatedBy:"\u{60}\u{60}\u{60}")
+        ForEach(sections.indices,id:\.self) { index in
+            let part = sections[index].trimmingCharacters(in:.newlines)
+            if index % 2 == 1 {
+                let code = part.split(separator:"\n",maxSplits:1,omittingEmptySubsequences:false)
+                ScrollView(.horizontal) {
+                    Text(verbatim:String(code.last ?? "")).font(.system(.callout,design:.monospaced))
+                        .textSelection(.enabled).padding(12)
+                }.background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:12))
+            } else if !part.isEmpty {
+                Text((try? AttributedString(markdown:part, options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(part))
+                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+}
