@@ -77,7 +77,31 @@ final class Workspace {
         timeline = Transcript()
     }
 
+    #if DEBUG
+    private var sample = false
+    static func testWorkspace() throws -> Workspace {
+        let session = Workspace(api:CoreAPI(origin:try Origin("https://example.invalid")),
+                                account:Record(["id":"sample"]),controller:Controller(kind:"ios",id:"tester"))
+        session.sample = true
+        session.loading = false
+        session.codeEnabled = true
+        session.projects = [Record(["id":"hiking","name":"Trail Notes"])]
+        session.devices = [Record(["id":"pc","name":"Studio PC","online":true,"appleControl":true])]
+        session.folders = [Record(["id":"repo","name":"Trails","deviceId":"pc","appControl":true])]
+        session.chats = [
+            Record(["id":"sample","title":"Review paths","model":"Example","status":"idle",
+                    "execution":["kind":"device","deviceId":"pc","workspaceId":"repo",
+                                 "connection":"online","controllerRevision":3]]),
+            Record(["id":"personal","title":"Plan a hike","projectId":"hiking","status":"idle"])
+        ]
+        return session
+    }
+    #endif
+
     func refresh() async {
+        #if DEBUG
+        if sample { return }
+        #endif
         let request = UUID()
         reloadID = request
         defer { if reloadID == request { loading = false } }
@@ -150,6 +174,7 @@ final class Workspace {
     }
 
     func modify(_ chat: Record, fields: [String: Any]) async {
+        guard canControl(chat) && !chat.managed else { return }
         do { update(try await api.call("/api/chats/\(chat.id)", "PATCH", fields).object("chat")) }
         catch { report(error) }
     }
@@ -238,12 +263,24 @@ final class Workspace {
     /// The view owns this task. Changing the active conversation or suspending the app
     /// cancels its socket before any more frames can be applied.
     func follow(_ id: String?, watching deviceID: String?) async {
+        #if DEBUG
+        if sample {
+            connected = true
+            timeline = Transcript()
+            if let id {
+                receive(Record(["type":"run.snapshot","chatId":id,"run":["running":false],
+                    "events":[["type":"message_end","message":["role":"user","content":"How far is the trail?","timestamp":1]],
+                              ["type":"message_end","message":["role":"assistant","content":"The trail is **1.5 km** long.","timestamp":2]]]]))
+            }
+            return
+        }
+        #endif
         let stamp = UUID()
         generation = stamp
         status = ""
         connected = false
         historyTask?.cancel()
-        timeline = Transcript()
+        historyLoading = false
         if let id { historyTask = Task { await load(id) } }
         var delay = 1
         while !Task.isCancelled && stamp == generation {
@@ -317,12 +354,19 @@ final class Workspace {
         let running = timeline.running
         let key = draft.key
         do {
+            let model = (chat.isCode ? codeModels : models).first { $0.id == chat.text("model") }
+            if draft.files.contains(where: \.image), let model, model.fields["vision"] as? Bool == false {
+                throw CoreError("Select a model that supports photos before sending.")
+            }
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
                 guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
                 if drafts[id]?.key == key { drafts[id] = draft }
             }
             guard let latest = chats.first(where: { $0.id == id }), drafts[id]?.key == key else { return }
+            guard latest.isCode == chat.isCode, !latest.managed, canControl(latest) else {
+                throw CoreError("This conversation changed. Review it before sending.")
+            }
             let body = try draft.body(for: latest, controller: controller, device: device(latest), running: running)
             let result = try await api.call("/api/chats/\(id)/prompt", "POST", body)
             guard result.flag("ok") else { throw CoreError("Delivery is uncertain. Retry the unchanged draft.") }

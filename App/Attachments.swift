@@ -26,7 +26,7 @@ private enum Importer {
         return DraftFile(name:"Photo.jpg", data:bytes as Data, image:true)
     }
 
-    static func document(_ url: URL) throws -> DraftFile {
+    static func document(_ url: URL, textOnly: Bool) throws -> DraftFile {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let properties = try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.contentTypeKey])
@@ -35,6 +35,9 @@ private enum Importer {
         }
         let bytes = try Data(contentsOf:url)
         if properties.contentType?.conforms(to:.image) == true { return try jpeg(bytes) }
+        if textOnly && (bytes.count > 200 * 1024 || bytes.contains(0) || String(data:bytes,encoding:.utf8) == nil) {
+            throw CoreError("Chat accepts photos and text files up to 200 KB. Use an Agent chat for other documents.")
+        }
         return DraftFile(name:url.lastPathComponent, data:bytes, image:false)
     }
 }
@@ -80,9 +83,10 @@ struct AttachmentButton: View {
             }
         }
         .fileImporter(isPresented:$showFiles,allowedContentTypes:[.data]) { result in
+            let textOnly = chat.text("mode") != "agent"
             prepare {
                 let url = try result.get()
-                return try await Task.detached { try Importer.document(url) }.value
+                return try await Task.detached { try Importer.document(url,textOnly:textOnly) }.value
             }
         }
         #if os(iOS)

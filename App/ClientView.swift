@@ -24,7 +24,6 @@ struct ClientView: View {
     @State private var project: String?
     @State private var deviceFilter: String?
     @State private var logoutPrompt = false
-    @State private var projectDialog = false
 
     private var rows: [Record] {
         let term = workspace.query
@@ -126,7 +125,7 @@ struct ClientView: View {
         workspace.filter = "All"
         if row.fields["name"] != nil, row.fields["mode"] == nil {
             project = row.id
-            workspace.projects.append(row)
+            if !workspace.projects.contains(where: { $0.id == row.id }) { workspace.projects.append(row) }
         } else {
             project = nil
             workspace.open(row)
@@ -190,9 +189,12 @@ struct ClientView: View {
                             }.foregroundStyle(.secondary).font(.caption)
                         }.padding(.vertical,4)
                     }
+                    .accessibilityIdentifier("open-chat-" + row.id)
                     .contextMenu {
-                        Button(row.flag("pinned") ? "Unpin" : "Pin") { Task { await workspace.modify(row, fields:["pinned":!row.flag("pinned")]) } }
-                        if !row.managed { Button("Chat settings") { sheet = .modify(row) } }
+                        if !row.managed && workspace.canControl(row) {
+                            Button(row.flag("pinned") ? "Unpin" : "Pin") { Task { await workspace.modify(row, fields:["pinned":!row.flag("pinned")]) } }
+                            Button("Chat settings") { sheet = .modify(row) }
+                        }
                         if !row.isCode && !row.managed { Button("Delete",role:.destructive) { deletion = row } }
                     }
                 }
@@ -252,7 +254,9 @@ struct ChatForm: View {
                 Picker("Model",selection:$model) {
                     if chat == nil { Text("Account default").tag("") }
                     ForEach(options) { Text($0.text("label",$0.id)).tag($0.id) }
-                }.onChange(of:model) { _,_ in thinking = "" }
+                }.onChange(of:model) { _,newModel in
+                    thinking = newModel == chat?.text("model") ? chat?.text("thinking") ?? "" : ""
+                }
                 Picker("Reasoning", selection:$thinking) {
                     Text("Default").tag("")
                     ForEach(selectedModel?.strings("thinkingLevels") ?? [],id:\.self) { Text($0.capitalized).tag($0) }
@@ -295,6 +299,10 @@ struct ChatForm: View {
                 } else {
                     var fields: [String:Any] = [:]
                     if let chat {
+                        guard let current = workspace.chats.first(where: { $0.id == chat.id }),
+                              !current.managed && workspace.canControl(current) else {
+                            throw CoreError("This conversation is now read-only.")
+                        }
                         if name != chat.text("title") { fields["title"] = name }
                     } else { fields = ["mode":mode, "harness":engine] }
                     if project != (chat?.text("projectId") ?? "") {

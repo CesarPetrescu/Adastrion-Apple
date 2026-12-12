@@ -48,7 +48,10 @@ final class Account {
         attempted = true
         defer { loading = false }
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--demo") { demo = true; return }
+        if ProcessInfo.processInfo.arguments.contains("--test-workspace") {
+            workspace = try? Workspace.testWorkspace()
+            return
+        }
         #endif
         guard let credentials = Vault.read() else { return }
         address = credentials.origin

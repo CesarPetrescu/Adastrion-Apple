@@ -27,7 +27,7 @@ case "$1" in
         test -x "$app/Contents/MacOS/AdastrionCode"
         lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
         codesign --verify --deep --strict "$app"
-        codesign -d --entitlements - "$app" > build/entitlements.plist
+        codesign -d --entitlements - --xml "$app" > build/entitlements.plist
         for entitlement in network.client files.user-selected.read-only; do
             test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.$entitlement" build/entitlements.plist)" = true
         done

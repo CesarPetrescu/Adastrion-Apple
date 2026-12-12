@@ -3,6 +3,31 @@ import XCTest
 
 final class AdastrionCodeUITests: XCTestCase {
     @MainActor
+    func testOpenCodeFromSidebar() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace"]
+        app.launch()
+        let row = app.descendants(matching: .any)["open-chat-sample"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let sidebar = XCTAttachment(screenshot: app.screenshot())
+        sidebar.name = "Chat sidebar"
+        sidebar.lifetime = .keepAlways
+        add(sidebar)
+        #if os(macOS)
+        row.click()
+        #else
+        row.tap()
+        #endif
+        XCTAssertTrue(app.buttons["Take control"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["How far is the trail?"].waitForExistence(timeout: 10))
+        let chat = XCTAttachment(screenshot: app.screenshot())
+        chat.name = "Connected Code workspace"
+        chat.lifetime = .keepAlways
+        add(chat)
+    }
+
+    @MainActor
     func testReviewAndRequestTest() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
