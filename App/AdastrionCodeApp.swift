@@ -37,9 +37,11 @@ struct WorkspaceView: View {
                     Label(workspace.name, systemImage: "folder.fill")
                         .font(.headline)
                         .foregroundStyle(.primary)
+                    #if os(iOS)
                     Label("Offline demo", systemImage: "network.slash")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                    #endif
                 } header: {
                     Text("Workspace")
                 }

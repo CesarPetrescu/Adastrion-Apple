@@ -128,6 +128,12 @@ private struct PatchView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    VStack(spacing: 0) {
+                        Color.red.opacity(0.09)
+                        Color.green.opacity(0.09)
+                    }
+                }
             }
         }
         .background(.quaternary.opacity(0.4))
@@ -144,7 +150,6 @@ private struct PatchView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.09))
         .accessibilityElement(children: .combine)
         .accessibilityLabel((sign == "+" ? "Added " : "Removed ") + code)
     }

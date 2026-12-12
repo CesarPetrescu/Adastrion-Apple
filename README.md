@@ -32,7 +32,7 @@ bash scripts/test.sh mac
 Open a successful [main workflow run](https://github.com/CesarPetrescu/Adastrion-Apple/actions/workflows/apple.yml) while signed into GitHub. Download the platform artifact within one day, unpack it and compare the file with the included SHA256SUMS. A maintainer can run the workflow again on main to generate fresh builds. These packages are for local testing.
 
 - **iPhone** — The unsigned IPA contains a physical-device build. Installing it requires local signing. A simulator build cannot be installed on a phone. See [personal testing](docs/TESTING.md).
-- **Mac** — The ZIP contains an ad hoc signed Apple silicon app without notarization. For local development, build from source in Xcode. macOS may block the downloaded package.
+- **Mac** — The ZIP contains an ad hoc signed universal app for Intel and Apple silicon Macs without notarization. For local development, build from source in Xcode. macOS may block the downloaded package.
 - **UI evidence** — The UI test records a screenshot of the sample review on each platform.
 
 ## License and contributions

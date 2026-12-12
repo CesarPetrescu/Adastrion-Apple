@@ -21,11 +21,12 @@ case "$1" in
         ;;
     mac)
         xcodebuild "${project[@]}" -configuration Release -destination 'platform=macOS,arch=arm64' \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- -quiet build
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- ARCHS="arm64 x86_64" -quiet build
         app="$products/Release/AdastrionCode.app"
         test -x "$app/Contents/MacOS/AdastrionCode"
+        lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
         codesign --verify --deep --strict "$app"
-        ditto -c -k --keepParent "$app" build/packages/AdastrionCode-mac-arm64.zip
+        ditto -c -k --keepParent "$app" build/packages/AdastrionCode-mac-universal.zip
         ;;
     *) echo 'Usage: bash scripts/build.sh iphone|mac' >&2; exit 2 ;;
 esac
