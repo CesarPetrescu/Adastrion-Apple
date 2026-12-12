@@ -254,7 +254,7 @@ final class Workspace {
                 let heartbeat = Task {
                     while !Task.isCancelled {
                         try await Task.sleep(for: .seconds(20))
-                        do { try await socket.sendPing() }
+                        do { try await sendFrame(socket, ["type":"ping"]) }
                         catch { socket.cancel(with: .goingAway, reason: nil); return }
                     }
                 }
