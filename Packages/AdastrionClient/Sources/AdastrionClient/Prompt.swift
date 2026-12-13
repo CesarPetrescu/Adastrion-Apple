@@ -90,3 +90,47 @@ public struct PromptDraft {
         return body
     }
 }
+
+/// A session-scoped text snapshot. An attachment draft is excluded as a whole,
+/// since retrying the same request without its files would change the message.
+public struct DraftSnapshot: Codable {
+    private struct Saved: Codable {
+        let text: String
+        let key: String
+        let revision: Int?
+        let followUp: Bool
+    }
+    private let origin: String
+    private let user: String
+    private let client: String
+    private let entries: [String:Saved]
+
+    public init(origin: Origin, user: String, client: String, drafts: [String:PromptDraft]) {
+        self.origin = origin.url.absoluteString
+        self.user = user
+        self.client = client
+        entries = drafts.compactMapValues { draft in
+            guard !draft.empty, draft.files.isEmpty else { return nil }
+            return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp)
+        }
+    }
+
+    public func restore(origin: Origin, user: String, client: String) -> [String:PromptDraft]? {
+        guard self.origin == origin.url.absoluteString, self.user == user, self.client == client,
+              !user.isEmpty, !client.isEmpty else { return nil }
+        return entries.compactMapValues { saved in
+            guard UUID(uuidString:saved.key) != nil else { return nil }
+            return PromptDraft(restoring:saved.text,key:saved.key,revision:saved.revision,followUp:saved.followUp)
+        }
+    }
+}
+
+private extension PromptDraft {
+    init(restoring text: String,key: String,revision: Int?,followUp: Bool) {
+        self.init()
+        self.text = text
+        self.key = key
+        self.revision = revision
+        self.followUp = followUp
+    }
+}

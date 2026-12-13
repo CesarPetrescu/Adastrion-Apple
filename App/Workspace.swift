@@ -45,7 +45,47 @@ final class Workspace {
     var loading = true
     var status = ""
     var timeline = Transcript()
-    var drafts: [String: PromptDraft] = [:]
+    var drafts: [String: PromptDraft] = [:] {
+        didSet {
+            guard keepsTextDrafts else { return }
+            draftDirty = true
+            draftSave?.cancel()
+            draftSave = Task { [weak self] in
+                do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
+                self?.flushDrafts()
+            }
+        }
+    }
+    private var draftDirty = false
+    private var draftSave: Task<Void,Never>?
+    private(set) var keepsTextDrafts = false
+    var storeDrafts: ((DraftSnapshot?) -> Bool)?
+
+    func restoreDrafts(_ snapshot: DraftSnapshot) {
+        guard let saved = snapshot.restore(origin:api.origin,user:account.id,client:controller.id) else { return }
+        drafts = saved
+        keepsTextDrafts = true
+    }
+
+    func keepDrafts(_ enabled: Bool) {
+        draftSave?.cancel()
+        keepsTextDrafts = enabled
+        draftDirty = enabled
+        if enabled { flushDrafts() }
+        else if storeDrafts?(nil) == false { error = "Keychain could not remove the saved drafts." }
+    }
+
+    func flushDrafts() {
+        draftSave?.cancel()
+        guard draftDirty, keepsTextDrafts, let storeDrafts else { return }
+        draftDirty = false
+        let snapshot = DraftSnapshot(origin:api.origin,user:account.id,client:controller.id,drafts:drafts)
+        if !storeDrafts(snapshot) {
+            keepsTextDrafts = false
+            _ = storeDrafts(nil)
+            error = "Keychain could not save these drafts. They will stay in memory until you leave the app."
+        }
+    }
     var sending = Set<String>()
     var busy = false
     var historyLoading = false
@@ -79,7 +119,14 @@ final class Workspace {
         error = failure.localizedDescription
     }
 
+    func detachDrafts() {
+        draftSave?.cancel()
+        keepsTextDrafts = false
+        storeDrafts = nil
+    }
+
     func close() {
+        detachDrafts()
         historyTask?.cancel()
         indexTask?.cancel()
         api.close()
@@ -178,6 +225,7 @@ final class Workspace {
         if noticeChat == id { noticeChat = nil; notice = nil }
         if selected == id { selected = nil; timeline = Transcript() }
         drafts[id] = nil
+        flushDrafts()
         chats.removeAll { $0.id == id }
     }
 
@@ -387,6 +435,7 @@ final class Workspace {
     func send(_ chat: Record) async {
         let id = chat.id
         guard var draft = drafts[id], !draft.empty, !sending.contains(id), canControl(chat) else { return }
+        flushDrafts()
         sending.insert(id)
         defer { sending.remove(id) }
         let running = timeline.running
@@ -411,6 +460,7 @@ final class Workspace {
             if drafts[id]?.key == key {
                 composerEpoch[id, default: 0] += 1
                 drafts.removeValue(forKey: id)
+                flushDrafts()
             }
             if selected == id { status = ""; reconcile(id) }
         } catch {
@@ -463,6 +513,12 @@ private final class TestServer: URLProtocol {
         case "/api/chats/sample/handoff-files": body = #"{"entries":[{"type":"file","name":"Trail.swift","size":12}]}"#
         case "/api/chats/sample/file-transfers": body = #"{"transfers":[]}"#
         case "/api/file-transfer-targets": body = #"{"targets":[]}"#
+        case "/api/chats/personal": body = #"{"chat":{"id":"personal","mode":"chat","status":"idle"}}"#
+        case "/api/chats/personal/agents":
+            body = #"{"agents":[{"chatId":"25d7c288-5af1-46cf-853f-08df973e8958","rootChatId":"personal","parentChatId":"personal","name":"Distance checker","verification":true,"status":"complete","verificationCriteria":["Check the distance"]}]}"#
+        case "/api/chats/25d7c288-5af1-46cf-853f-08df973e8958/verification-checks":
+            body = #"{"checks":[{"id":"sample-check","name":"Route check","output":"Distance verified"}]}"#
+        case "/api/chats/25d7c288-5af1-46cf-853f-08df973e8958/agent-messages": body = #"{"messages":[]}"#
         case "/api/rooms/status": body = #"{"enabled":true}"#
         case "/api/projects/hiking/rooms": body = #"{"rooms":[{"id":"bd5ce597-dcaa-449c-b95e-86a33352d804","title":"Trail crew","unread":1}]}"#
         case "/api/rooms/bd5ce597-dcaa-449c-b95e-86a33352d804": body = #"{"room":{"id":"bd5ce597-dcaa-449c-b95e-86a33352d804","projectId":"hiking","title":"Trail crew","can":{"post":true}}}"#

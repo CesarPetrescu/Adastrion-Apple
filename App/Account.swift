@@ -22,7 +22,36 @@ private enum Vault {
         guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
         return try? JSONDecoder().decode(Credentials.self, from: data)
     }
-    static func clear() { SecItemDelete(query as CFDictionary) }
+    private static var draftQuery: [String:Any] {
+        var request = query
+        request[kSecAttrAccount as String] = "text-drafts"
+        return request
+    }
+    static func savedDrafts() -> DraftSnapshot? {
+        var request = draftQuery
+        request[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(DraftSnapshot.self,from:data)
+    }
+    static func writeDrafts(_ value: DraftSnapshot?) -> Bool {
+        guard let value else {
+            let code = SecItemDelete(draftQuery as CFDictionary)
+            return code == errSecSuccess || code == errSecItemNotFound
+        }
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        let fields = [kSecValueData as String:data]
+        let code = SecItemUpdate(draftQuery as CFDictionary,fields as CFDictionary)
+        guard code == errSecItemNotFound else { return code == errSecSuccess }
+        var item = draftQuery
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary,nil) == errSecSuccess
+    }
+    static func clear() {
+        _ = writeDrafts(nil)
+        SecItemDelete(query as CFDictionary)
+    }
     static func save(_ value: Credentials) -> Bool {
         guard let data = try? JSONEncoder().encode(value) else { return false }
         var attributes = query
@@ -59,6 +88,8 @@ final class Account {
             let client = CoreAPI(origin: try Origin(address), cookie: credentials.token)
             let response = try await client.call("/api/auth/me")
             try activate(client, response, credentials)
+            workspace?.storeDrafts = Vault.writeDrafts
+            if let snapshot = Vault.savedDrafts() { workspace?.restoreDrafts(snapshot) }
         } catch {
             if (error as? CoreError)?.status == 401 { Vault.clear() }
             message = error.localizedDescription
@@ -80,7 +111,9 @@ final class Account {
             }
             let credentials = Credentials(origin: origin.url.absoluteString, token: token, client: UUID().uuidString)
             try activate(CoreAPI(origin: origin, cookie: token), response, credentials)
-            if !Vault.save(credentials) {
+            if Vault.save(credentials) {
+                workspace?.storeDrafts = Vault.writeDrafts
+            } else {
                 workspace?.error = "Keychain is unavailable for this build. You can continue, but will need to sign in again on launch."
             }
         } catch { message = error.localizedDescription }
@@ -107,6 +140,7 @@ final class Account {
         guard let old = workspace else { return }
         let logoutReceipt = receipt
         receipt = ""
+        old.detachDrafts()
         workspace = nil
         Vault.clear()
         if expired {

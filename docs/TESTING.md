@@ -16,10 +16,26 @@ GitHub builds an unsigned device IPA. The package cannot be launched from Files 
 
 1. On a private test project, create a Chat conversation with a model that supports photos. Use **+** and **Take photo**. Cancel once, then take a non-sensitive photo. Check the preview and removal before sending. If access is denied, try **Photos** or change the camera permission in Settings.
 2. Ask a simple question about the photo and watch the answer stream. Open the same thread on the web. Lock the phone or switch networks during a second reply and reopen the conversation. Confirm that the prompt and answer each appear once. For an uncertain send, retry the unchanged draft so the same request ID is reused.
-3. Switch chats with an unsent draft and check that the photo stays in its original chat. Drafts are in memory. Quitting the app or signing out discards them. Sending a document uploads it before the prompt is accepted. Removing an uploaded file from a draft does not delete it from the server.
+3. Switch chats with an unsent draft and check that the photo stays in its original chat. By default, drafts stay in memory. With **Keep text drafts in Keychain** enabled, text-only conversation drafts can be restored in the same signed-in session. Attachment and group drafts stay in memory. Signing out clears saved drafts. Sending a document uploads it before the prompt is accepted. Removing an uploaded file from a draft does not delete it from the server.
 4. Open **Computers**. Use an online computer with a test folder and App control enabled. Older server or companion versions show a read-only explanation. Start a Pi session and ask it to describe a file. Check the same conversation in the terminal. Take control, try a conflicting send in the terminal, then return control.
 5. Review a small change with **Files and changes**. Try **Stop** on a running task. If the computer goes offline or a stop remains unconfirmed, check the task there before assuming work stopped.
 
 ## Mac
 
 Open the universal app on a test Mac or build the shared scheme in Xcode. The downloadable package uses an ad hoc signature and lacks notarization. macOS may block it. Verify the same sign-in and remote workflows, resizing the sidebar, Shift–Command–N for a chat, Command–Return to send, light and dark appearances and VoiceOver labels.
+
+## Testing 0.3 features individually
+
+Use a disposable project and two test accounts for these checks. Keep the computer, account and group permissions narrow. The public workflow runs shared client tests and synthetic UI tests. It has no paired phone, account credentials or live server.
+
+1. Enable text draft recovery under **Account settings**. Type a message in a regular chat, wait a second, terminate and reopen the app. Check that the draft reappears for the same signed-in account without sending. Send once, reopen and check that the composer stays empty. Disable recovery and sign out before switching accounts.
+2. Use **Manage projects** to invite the second account. Verify visibility after accepting, then remove access and refresh from the second account.
+3. In a shared test project, open **Group chats**. Send a small text file. Reply as the second account and check the downloaded bytes. Test editing, pinning and marking messages read. Archive and unarchive the group.
+4. Create a folder in **My files**. Upload one document, rename it and find it by search. Move it to trash, restore it and compare an exported copy. Repeat under the project library.
+5. Under **Team and Inbox**, review the selected teammate and destination before sending a small task. Check its status, then stop it. Save a future routine and verify that it starts disabled. Inspect approvals separately in the server panel.
+6. In an Agent chat, set a small goal with turn and token limits. Check pause, resume and cancel. For a project with an independent verifier, open **Chat tools and workers**, select the verifier and expand a recorded check. Compare the output with the server.
+7. From **Files and transfers**, choose an example document. Prepare a local export, then save it and compare its hash. Repeat with a second workspace. Check the recipient, path and hash before approving a transfer. Exports in the native file pickers are limited to 32 MB.
+8. With chat alerts enabled, leave a running conversation for another one. Check the banner when the first conversation finishes. Test a valid chat link and reject one from a different host. Confirm that opening a draft link sends nothing.
+9. Verify the signed-in panels with an ordinary account. Confirm that the visible host matches the configured server. Check the editor, browser, research, settings, approvals and group threads against that deployment. Sign out and confirm that another account cannot see the previous session.
+
+For actual phone testing, record the installed version and build number separately from simulator results. Real camera permissions, Keychain persistence across restarts, suspension, network changes and locally signed installation all need device checks.

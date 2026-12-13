@@ -94,7 +94,10 @@ struct ClientView: View {
             try? await Task.sleep(for:.seconds(8))
             if !Task.isCancelled { workspace.notice = nil }
         }
-        .task(id: phase) { if phase == .active { await workspace.refresh() } }
+        .task(id: phase) {
+            if phase == .active { await workspace.refresh() }
+            else if phase == .inactive { workspace.flushDrafts() }
+        }
         .task(id: [workspace.selected ?? "",workspace.watchedDevice ?? "",phase == .active ? "on" : "off"]) {
             if phase == .active { await workspace.follow(workspace.selected, watching: workspace.watchedDevice) }
         }
@@ -182,12 +185,37 @@ struct ClientView: View {
         }
     }
 
+    #if os(iOS)
+    private func shortcut(_ label: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            VStack(spacing:5) {
+                Image(systemName:symbol).font(.body.weight(.medium)).frame(height:22)
+                Text(label).font(.caption.weight(.medium))
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier(id)
+    }
+    #endif
+
     private var sidebar: some View {
         List(selection: $workspace.selected) {
             Section {
                 Button {
                     project = nil; deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
                 } label: { Label("All chats",systemImage:"bubble.left.and.bubble.right") }
+                #if os(iOS)
+                HStack(spacing:4) {
+                    shortcut("Team","person.2","open-team") { sheet = .team }
+                        .accessibilityLabel("Team and Inbox")
+                    shortcut("Tools","square.grid.2x2","open-tools") { sheet = .tools }
+                    shortcut("Files","folder","open-files") { sheet = .library }
+                        .accessibilityLabel("My files")
+                    if workspace.codeEnabled {
+                        shortcut("Code","chevron.left.forwardslash.chevron.right","open-code") {
+                            deviceFilter = nil; project = nil; workspace.filter = "Code"
+                        }
+                    }
+                }.buttonStyle(.borderless)
+                #else
                 Button("Team and Inbox",systemImage:"person.2") { sheet = .team }
                     .accessibilityIdentifier("open-team")
                 Button("Tools",systemImage:"square.grid.2x2") { sheet = .tools }
@@ -198,6 +226,9 @@ struct ClientView: View {
                     Button { deviceFilter = nil; project = nil; workspace.filter = "Code" } label: {
                         Label("Code", systemImage:"chevron.left.forwardslash.chevron.right")
                     }
+                }
+                #endif
+                if workspace.codeEnabled {
                     Button { sheet = .computers } label: {
                         Label("Computers", systemImage:"desktopcomputer")
                         Spacer()
@@ -243,6 +274,9 @@ struct ClientView: View {
                             }
                             HStack(spacing:5) {
                                 Image(systemName: row.isCode ? "terminal" : row.text("mode") == "agent" ? "sparkles" : "bubble.left")
+                                if let draft = workspace.drafts[row.id], !draft.empty {
+                                    Text("Draft").foregroundStyle(.orange)
+                                }
                                 Text(row.isCode ? workspace.folder(row)?.text("name") ?? "Code" : row.text("model","Chat")).lineLimit(1)
                                 Spacer()
                                 if row.text("status") != "idle" { Text(row.text("status").replacingOccurrences(of:"needs_input",with:"Needs you")) }

@@ -66,6 +66,29 @@ final class AdastrionCodeUITests: XCTestCase {
         return app
     }
 
+    #if os(iOS)
+    @MainActor func testWorkerVerification() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace"]
+        app.launch()
+        for id in ["open-chat-personal","Chat actions","Chat tools and workers","worker-25d7c288-5af1-46cf-853f-08df973e8958"] {
+            let item = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:15),id)
+            if !item.isHittable { app.swipeUp() }
+            item.tap()
+        }
+        let check = app.descendants(matching:.any)["worker-check-sample-check"].firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout:12))
+        check.tap()
+        XCTAssertTrue(app.staticTexts["Distance verified"].waitForExistence(timeout:8))
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = "Worker verification"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+    #endif
+
     @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
     @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
     @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }

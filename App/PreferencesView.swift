@@ -31,6 +31,13 @@ struct PreferencesView: View {
                 LabeledContent("Time zone", value: timeZone)
                 Button("Use this device’s time zone") { timeZone = TimeZone.current.identifier }
             }
+            if workspace.storeDrafts != nil {
+                Section("Drafts on this device") {
+                    Toggle("Keep text drafts in Keychain",isOn:Binding(get:{workspace.keepsTextDrafts},set:{workspace.keepDrafts($0)}))
+                    Text("Restore unsent chat text when reopening this session. Nothing sends automatically. Signing out clears it. Group messages and drafts with attachments stay in memory.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             Section("Activity") {
                 Toggle("Show in-app chat alerts",isOn:Binding(get:{workspace.liveAlerts},set:{workspace.configureAlerts($0)}))
                 Text("Show a banner while connected when another chat finishes, fails or needs you. For alerts when the app is closed, use Tools → Email notifications.")
