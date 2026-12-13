@@ -3,13 +3,13 @@ import SwiftUI
 import Security
 import AdastrionClient
 
-private struct Credentials: Codable {
+struct Credentials: Codable {
     let origin: String
     let token: String
     let client: String
 }
 
-private enum Vault {
+enum Vault {
     static var query: [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,
          kSecAttrService as String:(Bundle.main.bundleIdentifier ?? "Adastrion") + ".account",
@@ -142,6 +142,7 @@ final class Account {
         receipt = ""
         old.detachDrafts()
         workspace = nil
+        Handoff.signOut()
         Vault.clear()
         if expired {
             old.close()
@@ -241,6 +242,7 @@ struct AccountView: View {
         .task { await session.restore() }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "adastrion-code" { incoming = url }
+            else if url.isFileURL { Handoff.shared.open(file:url) }
         }
         .onChange(of: session.address) { registering = false; session.message = nil; password = "" }
         .sheet(isPresented: $recovery) {

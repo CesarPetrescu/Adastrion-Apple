@@ -10,6 +10,13 @@ If you use Linux or Windows, an optional community route is [iloader](https://gi
 2. Connect your iPhone by USB to the computer that will sign the build. Follow the tool's device setup instructions and import `AdastrionCode-unsigned.ipa` using your own test account. Follow Apple's prompts for local development.
 3. If prompted on your phone, trust your computer, enable [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) and follow the device prompts. Open **Adastrion Code**. Check **Explore offline demo** first or sign in to a server you trust. Renew the local signature before it expires.
 
+### Share extension and background alerts with a free account
+
+The IPA carries a Share extension (`PlugIns/AdastrionShare.appex`, ID `<app ID>.share`). Use iloader 2.4.0 or later: it signs extensions with the app's own App ID and profile and registers one App Group, `group.<app ID>`, for every app it installs. The whole app, extension included, uses **one App ID** of the ten a free account may register per seven days, and none if this bundle ID was installed before. Import the IPA as usual; there is nothing to choose. Older iloader releases register an extra App ID for the extension.
+
+1. Share a link, text, photo or file from another app and pick **Adastrion Code**. If it is missing, scroll the app row to **More** and turn it on. Pick a recent chat, a project for a new chat, or **New chat**, then **Add**. Nothing is sent; the next time Adastrion Code opens, the item is in that chat's composer. If the share sheet says the copy was signed without an App Group, use **Open in Adastrion Code** from Files instead, which needs no App Group.
+2. Turn on **Account settings → Alerts in the background** and allow notifications. Background App Refresh must be on for the app in Settings. iOS decides when checks run, often hours apart and never in Low Power Mode or after the app is swiped away. Each finished reply, question or Inbox item alerts once; tapping opens the chat or the Inbox. Signing out removes alerts and pending shares.
+
 GitHub builds an unsigned device IPA. The package cannot be launched from Files on the phone. The signing tool runs locally on the computer connected to the phone. The workflow never needs an Apple Account, device pairing material or a live Adastrion session.
 
 ## First live test

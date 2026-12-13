@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
+import UserNotifications
 import AdastrionClient
 
 @main
 struct AdastrionCodeApp: App {
+    init() { UNUserNotificationCenter.current().delegate = Handoff.shared }
     var body: some Scene {
         #if os(macOS)
         Window("Adastrion Code", id: "main") {
@@ -15,6 +17,7 @@ struct AdastrionCodeApp: App {
         }
         #else
         WindowGroup { AccountView().tint(.indigo) }
+            .backgroundTask(.appRefresh(BackgroundAlerts.task)) { await BackgroundAlerts.refresh() }
         #endif
     }
 }

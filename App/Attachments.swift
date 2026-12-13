@@ -8,7 +8,7 @@ import AdastrionClient
 import AVFoundation
 #endif
 
-private enum Importer {
+enum Importer {
     static func jpeg(_ data: Data) throws -> DraftFile {
         let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:2048]

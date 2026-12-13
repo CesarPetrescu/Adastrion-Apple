@@ -42,6 +42,7 @@ struct PreferencesView: View {
                 Toggle("Show in-app chat alerts",isOn:Binding(get:{workspace.liveAlerts},set:{workspace.configureAlerts($0)}))
                 Text("Show a banner while connected when another chat finishes, fails or needs you. For alerts when the app is closed, use Tools → Email notifications.")
                     .font(.footnote).foregroundStyle(.secondary)
+                BackgroundAlertToggle(workspace:workspace)
             }
             Section("New chats") {
                 Picker("Mode",selection:$mode) {
