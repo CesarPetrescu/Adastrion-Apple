@@ -31,7 +31,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 do {
     switch (args.first, args.dropFirst().first) {
     case ("login", let server?):
-        await CoreLink.dropPending()
+        try await CoreLink.dropPending()
         let link = try CoreLink(state: HostState(server: server))
         let grant = try await link.authorize(version: AdastrionHostInfo.version)
         print("To sign in, open \(grant.verificationURIComplete.isEmpty ? grant.verificationURI : grant.verificationURIComplete)")
@@ -51,8 +51,13 @@ do {
         print("\(s.server) · \(s.deviceName) · \(s.account.email)\(s.confirmedAt == nil ? " · not confirmed" : "")")
         for f in s.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
     case ("logout", _):
-        try await link().signOut()
-        print("Signed out.")
+        // the sign-in is forgotten only by the process that holds the host folder
+        do { try HostPaths.lock() } catch let e as HostError where e.code == "host_busy" {
+            fail("The Mac app or adastrion-host run is using this sign-in. Sign out in the app (or stop run), then try again.")
+        }
+        let r = try await link().signOut()
+        if let e = r.local { fail("Not signed out: this computer could not forget its sign-in (\(e.localizedDescription)).") }
+        print(r.revoked ? "Signed out." : "Signed out on this computer. Adastrion could not be reached: remove this device there to end its sign-in.")
     case ("folder", "list"):
         for f in try link().state.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
     case ("folder", "add"):

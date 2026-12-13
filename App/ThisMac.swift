@@ -32,10 +32,14 @@ final class ThisMac {
     /// The folders as they count on this Mac now: a grant turned off here shows off, with any sync failure.
     var folders: [CodeHost.FolderStatus] { status.folders }
     var running: Int { status.sessions.filter { $0.running }.count }
+    /// Sessions with a prompt admitted, Pi starting or a run: what Stop can stop.
+    var busy: Int { status.sessions.filter { $0.busy }.count }
 
     private init() {
+        // the host folder is this app's, or another process's (adastrion-host): then nothing here touches its sign-ins
+        do { try HostPaths.lock() } catch { self.error = error.localizedDescription; return }
         // a sign-in nobody accepted here (the app quit at the question): revoke it rather than keep it
-        Task { await CoreLink.dropPending() }
+        Task { try? await CoreLink.dropPending() }
         guard let state, state.signedIn, let link = try? CoreLink(state: state) else { return }
         if state.confirmedAt != nil { Task { await run(link) } }
         else { Task { await link.signOut(); self.state = HostPaths.load() } }
@@ -141,9 +145,14 @@ final class ThisMac {
     func signOut() async {
         guard let host else { return }
         await shutdown()
-        await host.link.signOut()
+        let r = await host.link.signOut()
+        if let e = r.local { error = "Not signed out on this Mac: \(e.localizedDescription)" }
+        else if !r.revoked { error = "Signed out on this Mac. Adastrion could not be reached: remove this device there to end its sign-in." }
         state = HostPaths.load()
     }
+
+    /// Waits for this Mac's saves of what was turned off or forgotten here: why the last one failed, if it did.
+    func flush() async -> String? { await host?.flush() }
 
     /// Every Pi ended and its tree swept, the channel closed (sign-out, Quit).
     func shutdown() async {
@@ -165,9 +174,18 @@ final class ThisMac {
 @MainActor final class ThisMacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) { _ = ThisMac.shared }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    /// Quit waits (10 s at most) for Pi to end, so no run outlives the app.
+    /// Quit waits for what was turned off or forgotten here to be saved (asking first when it could not be), then
+    /// (10 s at most) for Pi to end, so no run outlives the app.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
+            if let why = await ThisMac.shared.flush() {
+                let alert = NSAlert()
+                alert.messageText = "A folder change was not saved"
+                alert.informativeText = "What you turned off or forgot on this Mac is off now, but could not be saved, so it may count again when the app starts: \(why)"
+                alert.addButton(withTitle: "Don't Quit")
+                alert.addButton(withTitle: "Quit Anyway")
+                if alert.runModal() == .alertFirstButtonReturn { return sender.reply(toApplicationShouldTerminate: false) }
+            }
             await ThisMac.shared.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -307,7 +325,7 @@ struct ThisMacView: View {
                     Pill(text: s.running ? "Running" : "Idle", color: s.running ? .green : .secondary)
                 }
             }
-            Button("Stop all work", systemImage: "stop.circle", role: .destructive) { mac.stopAll() }.disabled(mac.running == 0)
+            Button("Stop all work", systemImage: "stop.circle", role: .destructive) { mac.stopAll() }.disabled(mac.busy == 0)
         } header: { Text("Active work") }
     }
 }
@@ -323,7 +341,7 @@ struct ThisMacMenu: View {
             Text("This Mac is not hosting Code work")
         }
         Divider()
-        Button("Stop all work") { mac.stopAll() }.disabled(mac.running == 0)
+        Button("Stop all work") { mac.stopAll() }.disabled(mac.busy == 0)
         Button("Open This Mac…") {
             openWindow(id: "this-mac")
             NSApp.activate(ignoringOtherApps: true)

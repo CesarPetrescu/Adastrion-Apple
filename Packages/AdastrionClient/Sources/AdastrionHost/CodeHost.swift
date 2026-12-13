@@ -11,6 +11,8 @@ import FoundationNetworking
 public final class CodeHost { // not "Host": Foundation has one on macOS
     public struct SessionStatus: Identifiable, Equatable {
         public let id: String, folder: String, running: Bool, ready: Bool, questions: Int, generation: Int
+        /// Something runs, starts or waits to (a prompt admitted, Pi starting): Stop has work to do.
+        public let busy: Bool
         public let controller: String?, lastError: String?
     }
     /// A folder as it counts here now (a grant turned off here is off, whatever was saved or Core has), and why its
@@ -41,9 +43,14 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     var calls: [String: (Frame) -> Void] = [:]
     var commandChunks: [String: [Frame]] = [:]
     var folders: [HostState.Folder] = []
-    /// Grants turned off here (a folder being forgotten has both): off from that moment until turned on again, even
-    /// when saving the change or telling Core failed.
-    private var offApp: Set<String> = [], offAtlas: Set<String> = []
+    /// What was turned off or forgotten here (HostState.denied), counted over the saved folders and Core from that
+    /// moment until a newer enable (or the folder's removal) clears it.
+    private var denials: [String: HostState.Denial] = [:]
+    /// The latest folder change's revision.
+    private var revision = 0
+    /// This computer's own saves of `denials`, one after another and apart from the folder changes waiting on Core.
+    private var writes: Task<Void, Never>?
+    private var writeError: String?
     private var syncErrors: [String: String] = [:]
     /// Sign-out, Quit or the command's exit is under way: nothing starts or runs any more.
     private(set) var closing = false
@@ -63,6 +70,8 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         self.link = link
         self.version = version
         folders = state.folders
+        denials = state.denied ?? [:]
+        revision = denials.values.flatMap { [$0.app, $0.atlas, $0.forget].compactMap { $0 } }.max() ?? 0
         channel = Channel(queue: queue, link: link, version: version, capabilities: Self.capabilities)
         gateway = try Loopback { [weak self] req, reply in self?.gate(req, reply) }
         channel.onFrame = { [weak self] in self?.handle($0) }
@@ -77,7 +86,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         // signed out on Adastrion: no run of this computer's outlives it
         channel.onRevoked = { [weak self] in self?.closing = true; self?.sessions.values.forEach { $0.stop([:], by: "host") } }
         channel.sessions = { [weak self] in self?.sessions.values.map(\.hello) ?? [] }
-        queue.sync { restore(server: state.server, deviceId: state.deviceId) }
+        queue.sync { restore(server: state.server, deviceId: state.deviceId); enforce() }
     }
 
     /// Sessions of an earlier run for this sign-in (server and device): listed in the hello so Core keeps them, resumed
@@ -111,18 +120,25 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
 
     /// Ends this host's work for sign-out, Quit and the command's exit: nothing starts any more, starts in progress
     /// fail, every Pi ends and its tree is swept, then the channel and the gateway close. Await it before the process
-    /// exits or the host is dropped; false when `timeout` passed first (some of Pi's processes may be left).
+    /// exits or the host is dropped; false when `timeout` passed first or a sweep could not confirm a tree empty (some
+    /// of Pi's processes may be left).
     public func shutdown(timeout: TimeInterval = 10) async -> Bool {
         let done: Bool = await withCheckedContinuation { cont in
+            let lock = NSLock()
+            var over = false
+            let end = { (ok: Bool) in
+                lock.lock(); defer { lock.unlock() }
+                if !over { over = true; cont.resume(returning: ok) }
+            }
+            // its own clock: nothing on the host's queue holds up the deadline
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { end(false) }
             queue.async { [self] in
                 closing = true
                 for (_, s) in starting { s.replies.forEach { $0(.failure(HostError("device_offline", "This computer stopped hosting Code work."))) } }
                 starting = [:]
-                var left = sessions.count, over = false
-                let end = { (ok: Bool) in if !over { over = true; cont.resume(returning: ok) } }
+                var left = sessions.count, clean = true
                 if left == 0 { return end(true) }
-                for s in sessions.values { s.shutdown { left -= 1; if left == 0 { end(true) } } }
-                queue.asyncAfter(deadline: .now() + timeout) { end(false) }
+                for s in sessions.values { s.shutdown { ok in clean = clean && ok; left -= 1; if left == 0 { end(clean) } } }
             }
         }
         queue.sync {
@@ -149,7 +165,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         s.folders = folders.map { FolderStatus(folder: $0, syncError: syncErrors[$0.id]) }
         s.sessions = sessions.values.sorted { $0.meta.startedAt > $1.meta.startedAt }.map {
             SessionStatus(id: $0.chatId, folder: folder($0.meta.workspaceId)?.name ?? "Removed folder", running: $0.running, ready: $0.ready,
-                          questions: $0.questions.count, generation: $0.generation,
+                          questions: $0.questions.count, generation: $0.generation, busy: $0.busy,
                           controller: ($0.controller?["controller"] as? Frame)?["kind"] as? String, lastError: $0.lastError)
         }
         return s
@@ -369,55 +385,116 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         return try await task.value
     }
 
-    /// The saved folders as the queue sees them, with what was turned off here off; the run of a session whose folder
-    /// lost App control stops.
+    /// The saved folders as the queue sees them, with what was turned off or forgotten here off; the run of a session
+    /// whose folder lost App control stops.
     private func publish() async {
         let all = await link.state.folders
         queue.sync { folders = all; enforce() }
     }
 
-    /// On the queue: the grants turned off here applied, and what they no longer cover stopped.
+    /// On the queue: the denials applied, and what they no longer cover stopped.
     private func enforce() {
         folders = folders.map { f in
+            guard let d = denials[f.id] else { return f }
             var f = f
-            if offApp.contains(f.id) { f.appControl = false }
-            if offAtlas.contains(f.id) { f.atlasDelegation = false }
+            if d.app != nil || d.forget != nil { f.appControl = false }
+            if d.atlas != nil || d.forget != nil { f.atlasDelegation = false }
             return f
         }
         for s in sessions.values where s.busy && allowed(s.meta.workspaceId) != nil { s.stop([:], by: "host") }
         changed()
     }
 
-    /// Off here at once, before anything is saved or Core hears of it, and off whatever then fails.
-    private func turnOff(_ id: String, app: Bool, atlas: Bool) {
+    /// A folder change's revision: newer than every earlier one.
+    private func next() -> Int { queue.sync { revision += 1; return revision } }
+
+    /// Off (or being forgotten) here at once, and saved at once: before, and whatever happens to, the request to Core.
+    @discardableResult
+    private func deny(_ id: String, app: Bool = false, atlas: Bool = false, forget: Bool = false) -> Int {
         queue.sync {
-            if app { offApp.insert(id) }
-            if atlas { offAtlas.insert(id) }
+            revision += 1
+            var d = denials[id] ?? .init()
+            if app || forget { d.app = revision }
+            if atlas || forget { d.atlas = revision }
+            if forget { d.forget = revision }
+            denials[id] = d
+            saveDenials()
             enforce()
+            return revision
         }
     }
 
+    /// What a change of revision `rev` turned on (or added again) no longer off here, unless changed again since.
+    static func lift(_ d: inout HostState.Denial?, app: Bool = false, atlas: Bool = false, forget: Bool = false, before rev: Int) {
+        guard var x = d else { return }
+        if app, let r = x.app, r < rev { x.app = nil }
+        if atlas, let r = x.atlas, r < rev { x.atlas = nil }
+        if forget, let r = x.forget, r < rev { x.forget = nil }
+        d = x.isEmpty ? nil : x
+    }
+
+    /// On the queue: `denials` saved after the saves before it, never behind a request to Core.
+    private func saveDenials() {
+        let previous = writes
+        writes = Task { [self] in
+            await previous?.value
+            let d = queue.sync { denials }
+            do {
+                try await link.update { $0.denied = d.isEmpty ? nil : d }
+                queue.sync { writeError = nil }
+            } catch { queue.sync { writeError = error.localizedDescription } }
+        }
+    }
+
+    /// Waits for this computer's saves of what was turned off or forgotten here: why the last one failed, if it did.
+    /// Quit awaits it.
+    public func flush() async -> String? {
+        await queue.sync { writes }?.value
+        return queue.sync { writeError }
+    }
+
+    /// Core no longer has these folders: forgotten here, with what was turned off on them.
+    private func drop(_ ids: Set<String>) async throws {
+        guard !ids.isEmpty else { return }
+        try await link.update { state in
+            state.folders.removeAll { ids.contains($0.id) }
+            for id in ids { state.denied?[id] = nil }
+        }
+        queue.sync { for id in ids { denials[id] = nil; syncErrors[id] = nil } }
+    }
+
     /// Core's registrations and this computer's brought in line, as the companion does: one Core no longer has is
-    /// dropped here, a grant stays on here only while Core has it on too, and one off here but on at Core is turned off
-    /// there. At every connect and before every start and file call.
+    /// dropped here, one being forgotten is removed again, a grant stays on here only while Core has it on too, and one
+    /// off here but on at Core is turned off there. At every connect and before every start, launch and file call.
     func sync() async throws {
         try await serial { [self] in
             let r = try await link.device("GET", "/api/code/device/workspaces")
             var remote: [String: Frame] = [:]
             for w in r["workspaces"] as? [Frame] ?? [] { if let id = w["id"] as? String { remote[id] = w } }
-            let off = queue.sync { (offApp, offAtlas) }
-            var told: Set<String> = []
-            for f in await link.state.folders {
-                guard let w = remote[f.id] else { continue }
-                var patch: Frame = [:]
-                if w["appControl"] as? Bool == true, !f.appControl || off.0.contains(f.id) { patch["appControl"] = false }
-                if w["atlasDelegation"] as? Bool == true, !f.atlasDelegation || off.1.contains(f.id) { patch["atlasDelegation"] = false }
-                if !patch.isEmpty, (try? await link.device("PATCH", "/api/code/device/workspaces/\(f.id)", body: patch)) == nil { continue }
-                told.insert(f.id)
+            let denied = queue.sync { denials }
+            let local = await link.state.folders
+            var gone = Set(local.map(\.id)).subtracting(remote.keys)
+            // a Forget Core has not taken yet: asked again, done only once Core no longer has the folder
+            for (id, d) in denied where d.forget != nil && remote[id] != nil {
+                do { _ = try await link.device("DELETE", "/api/code/device/workspaces/\(id)"); gone.insert(id) }
+                catch let e as HostError where e.status == 404 { gone.insert(id) }
+                catch {}
             }
+            var told: Set<String> = []
+            for f in local where !gone.contains(f.id) {
+                guard let w = remote[f.id] else { continue }
+                let d = denied[f.id]
+                var patch: Frame = [:]
+                if w["appControl"] as? Bool == true, !f.appControl || d?.app != nil || d?.forget != nil { patch["appControl"] = false }
+                if w["atlasDelegation"] as? Bool == true, !f.atlasDelegation || d?.atlas != nil || d?.forget != nil { patch["atlasDelegation"] = false }
+                if !patch.isEmpty, (try? await link.device("PATCH", "/api/code/device/workspaces/\(f.id)", body: patch)) == nil { continue }
+                // a folder still being forgotten keeps its warning
+                if d?.forget == nil { told.insert(f.id) }
+            }
+            try await drop(gone)
             try await link.update { state in
-                state.folders = state.folders.compactMap { f in
-                    guard let w = remote[f.id] else { return nil }
+                state.folders = state.folders.map { f in
+                    guard let w = remote[f.id] else { return f }
                     var f = f
                     f.appControl = f.appControl && w["appControl"] as? Bool == true
                     f.atlasDelegation = f.atlasDelegation && w["atlasDelegation"] as? Bool == true
@@ -431,9 +508,11 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Registers a folder with Core and keeps it here with its identity; `bookmark` is the Mac's security-scoped one.
-    /// Both grants are off unless this computer already held them for this same folder and Core still has them.
+    /// Both grants are off unless this computer already held them for this same folder, Core still has them and
+    /// nothing turned them off here. Added again, an earlier Forget no longer counts.
     public func addFolder(_ url: URL, bookmark: Data? = nil) async throws -> HostState.Folder {
-        try await serial { [self] in
+        let rev = next()
+        return try await serial { [self] in
             guard let path = Folders.realPath(url.path), let identity = Folders.identity(path) else { throw HostError("not_a_folder", "Choose a folder.") }
             guard !Folders.within(path, Folders.hostHome) else { throw HostError("forbidden_path", "That folder holds the Adastrion host's own state. Choose another.") }
             var body: Frame = ["displayPath": path, "canonicalId": identity, "name": String(URL(fileURLWithPath: path).lastPathComponent.prefix(80))]
@@ -441,54 +520,59 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
             let r = try await link.device("POST", "/api/code/device/workspaces", body: body)
             guard let w = r["workspace"] as? Frame, let id = w["id"] as? String else { throw HostError("bad_response", "Core sent no folder.") }
             let had = await link.state.folders.first { $0.id == id && $0.path == path && $0.canonicalId == identity }
+            let d = queue.sync { denials[id] }
             var folder = HostState.Folder(id: id, path: path, name: w["name"] as? String ?? body["name"] as! String)
             folder.bookmark = bookmark ?? had?.bookmark
             folder.canonicalId = identity
-            folder.appControl = had?.appControl == true && w["appControl"] as? Bool == true
-            folder.atlasDelegation = had?.atlasDelegation == true && w["atlasDelegation"] as? Bool == true
-            try await link.update { state in
+            folder.appControl = had?.appControl == true && w["appControl"] as? Bool == true && d?.app == nil && d?.forget == nil
+            folder.atlasDelegation = had?.atlasDelegation == true && w["atlasDelegation"] as? Bool == true && d?.atlas == nil && d?.forget == nil
+            try await link.commit { state in
                 state.folders.removeAll { $0.id == id }
                 state.folders.append(folder)
+                var x = state.denied?[id]
+                Self.lift(&x, forget: true, before: rev)
+                state.denied?[id] = x
             }
+            queue.sync { Self.lift(&denials[id], forget: true, before: rev); saveDenials() }
             await publish()
             return folder
         }
     }
 
     /// Turns App control or Atlas delegation on or off. Call only after the person at this computer confirmed it:
-    /// Core takes a grant turned on only from the device itself. Off counts here at once and stays off when saving it
-    /// or telling Core fails (thrown as sync_failed, and shown with the folder until a later sync gets through); on
-    /// counts only once Core has it and it is saved. Core's answer never turns on what this computer has not.
+    /// Core takes a grant turned on only from the device itself. Off counts here and is saved at once, and stays off
+    /// whatever then fails (thrown as sync_failed, and shown with the folder until a later sync gets through); on counts
+    /// only once Core has it and it is saved, and never over an Off or Forget made after it. Core's answer never turns
+    /// on what this computer has not.
     public func setGrants(_ id: String, appControl: Bool? = nil, atlasDelegation: Bool? = nil) async throws {
-        if appControl == false || atlasDelegation == false { turnOff(id, app: appControl == false, atlas: atlasDelegation == false) }
+        let off = appControl == false || atlasDelegation == false, on = appControl == true || atlasDelegation == true
+        let rev = off ? deny(id, app: appControl == false, atlas: atlasDelegation == false) : next()
+        // the Off on disk before anything waits on Core
+        let unsaved = off ? await flush() : nil
         try await serial { [self] in
             guard let folder = await link.state.folders.first(where: { $0.id == id }) else { throw HostError("not_found", "Unknown folder.") }
-            let on = appControl == true || atlasDelegation == true
-            if on { try Folders.verify(folder.path, id: folder.canonicalId) }
+            if on {
+                guard queue.sync(execute: { denials[id]?.forget == nil }) else { throw HostError("not_found", "This folder is being forgotten.") }
+                try Folders.verify(folder.path, id: folder.canonicalId)
+            }
             var body: Frame = [:]
             if let appControl { body["appControl"] = appControl }
             if let atlasDelegation { body["atlasDelegation"] = atlasDelegation }
-            var failure: Error?
-            // an Off is saved, and Core told, each whatever the other does
-            if appControl == false || atlasDelegation == false {
-                do {
-                    try await link.update { state in
-                        guard let i = state.folders.firstIndex(where: { $0.id == id }) else { return }
-                        if appControl == false { state.folders[i].appControl = false }
-                        if atlasDelegation == false { state.folders[i].atlasDelegation = false }
-                    }
-                } catch { failure = error }
-            }
+            var failure: Error? = unsaved.map { HostError("save_failed", "Not saved on this computer: \($0)") }
             do {
                 let w = try await link.device("PATCH", "/api/code/device/workspaces/\(id)", body: body)["workspace"] as? Frame ?? [:]
-                try await link.update { state in
+                // kept only once saved: a grant that goes up never counts unsaved
+                try await link.commit { state in
                     guard let i = state.folders.firstIndex(where: { $0.id == id }) else { return }
                     state.folders[i].appControl = w["appControl"] as? Bool == true && (appControl ?? state.folders[i].appControl)
                     state.folders[i].atlasDelegation = w["atlasDelegation"] as? Bool == true && (atlasDelegation ?? state.folders[i].atlasDelegation)
+                    var x = state.denied?[id]
+                    Self.lift(&x, app: appControl == true, atlas: atlasDelegation == true, before: rev)
+                    state.denied?[id] = x
                 }
                 queue.sync {
-                    if appControl == true { offApp.remove(id) }
-                    if atlasDelegation == true { offAtlas.remove(id) }
+                    Self.lift(&denials[id], app: appControl == true, atlas: atlasDelegation == true, before: rev)
+                    if on { saveDenials() }
                     if failure == nil { syncErrors[id] = nil }
                 }
             } catch { failure = failure ?? error }
@@ -504,31 +588,22 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Stops the folder's sessions and ends their Pi, removes its registration on Core and forgets it here. It stops
-    /// counting here first, so a start still in progress makes nothing; when Core or the disk fails it stays listed,
-    /// with both grants off, and the error.
+    /// counting here, and that is saved, first, so a start still in progress makes nothing; until Core has removed it,
+    /// it stays listed with both grants off (removed again at every sync) and the error.
     public func forget(_ id: String) async throws {
-        turnOff(id, app: true, atlas: true)
+        deny(id, forget: true)
         queue.sync { sessions.values.filter { $0.meta.workspaceId == id }.forEach { $0.stop([:], by: "host"); $0.close() } }
+        let unsaved = await flush()
         try await serial { [self] in
-            // the Off saved, and Core asked to drop it, each whatever the other does
-            var failure: Error?
-            do {
-                try await link.update { state in
-                    guard let i = state.folders.firstIndex(where: { $0.id == id }) else { return }
-                    state.folders[i].appControl = false; state.folders[i].atlasDelegation = false
-                }
-            } catch { failure = error }
             do {
                 do { _ = try await link.device("DELETE", "/api/code/device/workspaces/\(id)") }
                 catch let e as HostError where e.status == 404 {}
-                try await link.update { $0.folders.removeAll { $0.id == id } }
-                queue.sync { offApp.remove(id); offAtlas.remove(id); syncErrors[id] = nil }
-                failure = nil
-            } catch { failure = error }
-            if let failure {
-                queue.sync { syncErrors[id] = "Sync failed. Not forgotten yet (its work stays off): \(failure.localizedDescription)" }
+                try await drop([id])
+            } catch {
+                let why = [unsaved, error.localizedDescription].compactMap { $0 }.joined(separator: " ")
+                queue.sync { syncErrors[id] = "Sync failed. Not forgotten yet (its work stays off): \(why)" }
                 await publish()
-                throw HostError("sync_failed", "Its work is off on this computer, but it was not forgotten: \(failure.localizedDescription)")
+                throw HostError("sync_failed", "Its work is off on this computer, but it was not forgotten: \(why)")
             }
             await publish()
         }

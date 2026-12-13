@@ -18,34 +18,40 @@ enum Sweep {
     /// One look at a process's environment: its entries, nothing to look at (it ended, is a zombie or is another
     /// user's), or unreadable although it is there (the look is incomplete).
     enum Environment { case entries([Data]), skip, unreadable }
+    /// How a process's environment is read (a test stands in one that cannot be).
+    static var inspect: (pid_t, inout [UInt8]) -> Environment = { environment($0, &$1) }
 
-    /// This user's live processes carrying `marker`, except this one and `keep`; nil when the look was incomplete (the
-    /// process list, or a live process's environment, could not be read). Only environment entries count.
-    static func marked(_ marker: String, except keep: pid_t? = nil) -> [pid_t]? {
+    /// This user's live processes carrying `marker`, except this one and `keep`, and whether the look was complete
+    /// (the process list, and every live process's environment, could be read). Only environment entries count; what
+    /// an incomplete look did find is still returned.
+    static func marked(_ marker: String, except keep: pid_t? = nil) -> (pids: [pid_t], complete: Bool) {
         let entry = Data("\(variable)=\(marker)".utf8)
-        guard let all = pids() else { return nil }
-        var found: [pid_t] = []
+        guard let all = pids() else { return ([], false) }
+        var found: [pid_t] = [], complete = true
         var buffer = [UInt8]()
         for pid in all where pid != getpid() && pid != keep {
-            switch environment(pid, &buffer) {
+            switch inspect(pid, &buffer) {
             case .entries(let env): if env.contains(entry) { found.append(pid) }
             case .skip: continue
-            case .unreadable: return nil
+            case .unreadable: complete = false
             }
         }
-        return found
+        return (found, complete)
     }
 
-    /// SIGKILLs the marked processes (except `keep`) until a complete look finds none or 3 s pass: whether a complete
-    /// look found none (an incomplete one never counts as empty), and how many were signalled.
+    /// SIGKILLs the marked processes found (except `keep`) until a complete look finds none or 3 s pass: whether a
+    /// complete look found none (an incomplete one never counts as empty), and how many were signalled.
     static func sweep(_ marker: String, keep: pid_t? = nil) -> (empty: Bool, killed: Int) {
         let deadline = Date().addingTimeInterval(3)
         var killed = 0
         while true {
-            let found = marked(marker, except: keep)
-            if found?.isEmpty == true { return (true, killed) }
-            for pid in found ?? [] where kill(pid, SIGKILL) == 0 { killed += 1 }
-            if Date() > deadline { return (marked(marker, except: keep)?.isEmpty == true, killed) }
+            let look = marked(marker, except: keep)
+            if look.complete && look.pids.isEmpty { return (true, killed) }
+            for pid in look.pids where kill(pid, SIGKILL) == 0 { killed += 1 }
+            if Date() > deadline {
+                let last = marked(marker, except: keep)
+                return (last.complete && last.pids.isEmpty, killed)
+            }
             usleep(20_000)
         }
     }
