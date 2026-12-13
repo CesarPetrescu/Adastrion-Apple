@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AdastrionClient
+
+struct GitKeySettings: View {
+    let workspace: Workspace
+    @State private var activity = Activity()
+    @State private var keys: [Record] = []
+    @State private var name = ""
+    @State private var project = ""
+    private var owned: [Record] { workspace.projects.filter { $0.text("role", "owner") == "owner" } }
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            Section("Keys") {
+                if keys.isEmpty && !activity.busy { Text("No Git keys yet.").foregroundStyle(.secondary) }
+                ForEach(keys) { key in
+                    NavigationLink {
+                        GitKeyView(workspace: workspace, key: key) { await load() }
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(key.text("name"))
+                            Text([key.text("projectName", "Personal"), key.text("fingerprint")].joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .accessibilityIdentifier("git-key-" + key.id)
+                }
+            }
+            Section {
+                TextField("Key name", text: $name).accessibilityIdentifier("git-key-name")
+                Picker("Used in", selection: $project) {
+                    Text("My private chats").tag("")
+                    ForEach(owned) { Text($0.text("name")).tag($0.id) }
+                }
+                Button("Create key") { create() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("git-key-create")
+            } header: { Text("New key") } footer: { Text("Adastrion keeps the private half. Add the public key to your Git host, then agents can push and pull.") }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        await activity.run { keys = try await workspace.api.call("/api/git-keys").records("keys") }
+    }
+
+    private func create() {
+        Task {
+            await activity.run("Key created. Add its public key to your Git host.") {
+                _ = try await GitKeyAction.create(name: name, projectID: project).change().send(using: workspace.api)
+                name = ""
+            }
+            let message = activity.done
+            await load()
+            activity.done = message
+        }
+    }
+}
+
+struct GitKeyView: View {
+    let workspace: Workspace
+    let key: Record
+    let changed: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var activity = Activity()
+    @State private var connections: [Record] = []
+    @State private var editing: Record?
+    @State private var adding = false
+    @State private var deleting = false
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            Section {
+                Text(key.text("publicKey")).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                Button("Copy public key", systemImage: "doc.on.doc") { Clipboard.copy(key.text("publicKey")); activity.done = "Copied" }
+                LabeledContent("Fingerprint", value: key.text("fingerprint"))
+                LabeledContent("Used in", value: key.text("projectName", "My private chats"))
+                LabeledContent("Last used", value: key.text("lastUsedAt").isEmpty ? "Never" : Words.date(key.text("lastUsedAt")))
+            } header: { Text("Public key") }
+            Section {
+                if connections.isEmpty { Text("No SSH connections.").foregroundStyle(.secondary) }
+                ForEach(connections) { c in
+                    Button { editing = c } label: {
+                        LabeledContent(c.text("alias"), value: "\(c.text("user"))@\(c.text("host")):\(c.number("port") ?? 22)")
+                    }
+                }
+                Button("Add SSH connection", systemImage: "plus") { adding = true }.accessibilityIdentifier("ssh-add")
+            } header: { Text("SSH connections") } footer: { Text("Agents in these chats run ssh <alias> to reach your servers with this key.") }
+            if key.flag("canManage") {
+                Section { Button("Delete key", role: .destructive) { deleting = true }.accessibilityIdentifier("git-key-delete") }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .navigationTitle(key.text("name"))
+        .task { await load() }
+        .sheet(isPresented: $adding) { NavigationStack { SshForm(workspace: workspace, key: key, editing: nil, others: connections) { await load() } } }
+        .sheet(item: $editing) { c in NavigationStack { SshForm(workspace: workspace, key: key, editing: c, others: connections) { await load() } } }
+        .confirmationDialog("Delete \(key.text("name"))?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete key", role: .destructive) { delete() }
+        } message: { Text("Agents can no longer use it, and its SSH connections are removed.") }
+    }
+
+    private func load() async {
+        await activity.run {
+            let all = try await workspace.api.call("/api/git-keys").records("keys")
+            connections = all.first { $0.id == key.id }?.records("connections") ?? []
+        }
+    }
+
+    private func delete() {
+        Task {
+            await activity.run { _ = try await GitKeyAction.delete.change(for: key).send(using: workspace.api) }
+            if activity.problem == nil { await changed(); dismiss() }
+        }
+    }
+}
+
+struct SshForm: View {
+    let workspace: Workspace
+    let key: Record
+    let editing: Record?
+    let others: [Record]
+    let saved: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = SshDraft()
+    @State private var activity = Activity()
+    @State private var checked: [Record] = []
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            Section {
+                TextField("Alias", text: $draft.alias).autocorrectionDisabled().accessibilityIdentifier("ssh-alias")
+                TextField("Host", text: $draft.host).autocorrectionDisabled().accessibilityIdentifier("ssh-host")
+                TextField("Port", text: $draft.port)
+                TextField("User", text: $draft.user).autocorrectionDisabled()
+                Picker("Jump host", selection: $draft.jumpID) {
+                    Text("None").tag("")
+                    ForEach(others.filter { $0.id != editing?.id }) { Text($0.text("alias")).tag($0.id) }
+                }
+                TextField("Note", text: $draft.note)
+            }
+            Section {
+                TextField("ssh-ed25519 AAAA… (or a known_hosts line)", text: $draft.hostKeys, axis: .vertical)
+                    .font(.system(.caption, design: .monospaced)).autocorrectionDisabled()
+                Button("Check host keys") { check() }.disabled(draft.host.isEmpty)
+                ForEach(checked.indices, id: \.self) { index in
+                    Text(checked[index].text("type") + " " + checked[index].text("fingerprint")).font(.caption)
+                }
+                if !checked.isEmpty { Button("Trust these keys") { draft.hostKeys = GitKeyAction.hostKeysText(checked); checked = [] } }
+                if draft.hostKeys.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Toggle("Trust the first key it sees", isOn: $draft.trustFirst)
+                }
+            } header: { Text("Host keys") } footer: { Text("Paste them, or check them: Adastrion connects once and shows the server's keys.") }
+            if let editing {
+                Section { Button("Remove connection", role: .destructive) { remove(editing) } }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .navigationTitle(editing == nil ? "Add SSH connection" : editing?.text("alias") ?? "")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.accessibilityIdentifier("ssh-save") }
+        }
+        .onAppear { if let editing { draft = SshDraft(editing) } }
+    }
+
+    private func check() {
+        Task {
+            await activity.run {
+                checked = try await GitKeyAction.checkHost(host: draft.host, port: draft.port).change(for: key).send(using: workspace.api).records("hostKeys")
+            }
+        }
+    }
+
+    private func save() { finish { try draft.change(key: key, editing: editing) } }
+
+    private func remove(_ c: Record) { finish { try GitKeyAction.removeConnection(c).change(for: key) } }
+
+    private func finish(_ make: @escaping () throws -> Change) {
+        Task {
+            await activity.run { _ = try await make().send(using: workspace.api) }
+            if activity.problem == nil { await saved(); dismiss() }
+        }
+    }
+}
+
+struct ApiKeySettings: View {
+    let workspace: Workspace
+    @State private var activity = Activity()
+    @State private var overview = Record()
+    @State private var creating = false
+    @State private var secret: String?
+    @State private var pending: (key: Record, action: ApiKeyAction)?
+    @State private var confirming = false
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            if !overview.fields.isEmpty {
+                if !overview.flag("enabled") {
+                    Text(overview.text("disabledReason") == "server_disabled" ? "API keys are off on this server." : "An administrator set your API limit to zero.")
+                        .foregroundStyle(.orange)
+                }
+                Section {
+                    LabeledContent("Base URL", value: overview.text("baseUrl"))
+                    Button("Copy base URL", systemImage: "doc.on.doc") { Clipboard.copy(overview.text("baseUrl")); activity.done = "Copied" }
+                    LabeledContent("Today", value: usage(overview.object("today").number("chargedTokens"), overview.number("effectiveDailyTokenCap")))
+                    LabeledContent("Keys", value: "\(overview.number("keyCount") ?? 0) of \(overview.number("maxKeysPerAccount") ?? 0)")
+                } header: { Text("Your API") } footer: { Text("OpenAI-compatible. Send Authorization: Bearer <key>.") }
+                Section("Keys") {
+                    if overview.records("keys").isEmpty { Text("No keys yet.").foregroundStyle(.secondary) }
+                    ForEach(overview.records("keys")) { key in keyRow(key) }
+                }
+                Section {
+                    Button("Create key", systemImage: "plus") { creating = true }
+                        .disabled(!overview.flag("enabled") || (overview.number("keyCount") ?? 0) >= (overview.number("maxKeysPerAccount") ?? 0))
+                        .accessibilityIdentifier("api-key-create")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $creating) {
+            NavigationStack {
+                ApiKeyForm(workspace: workspace, models: overview.records("models")) { Task { await load() } }
+            }
+        }
+        .sheet(isPresented: Binding(get: { secret != nil }, set: { if !$0 { secret = nil } })) {
+            NavigationStack { SecretView(secret: secret ?? "") { secret = nil } }
+        }
+        .confirmationDialog(confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
+            Button(confirmTitle, role: .destructive) { if let pending { act(pending.key, pending.action) } }
+        } message: { Text(confirmMessage) }
+    }
+
+    private var confirmTitle: String {
+        if case .revoke? = pending?.action { return "Revoke key" }
+        return "Rotate key"
+    }
+    private var confirmMessage: String {
+        if case .revoke? = pending?.action { return "Apps using it stop working at once. This cannot be undone." }
+        return "The old secret stops working at once. The new one is shown once."
+    }
+
+    private func keyRow(_ key: Record) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(key.text("name"))
+            Text(keyLine(key)).font(.caption).foregroundStyle(.secondary)
+            Text(usage(key.object("today").number("chargedTokens"), key.number("dailyTokenCap")) + " today")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Rotate") { pending = (key, .rotate); confirming = true }.buttonStyle(.bordered)
+                Button("Revoke", role: .destructive) { pending = (key, .revoke); confirming = true }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("api-key-revoke-" + key.id)
+            }
+        }
+    }
+
+    private func keyLine(_ key: Record) -> String {
+        let state = key.text("state") == "expired" ? "Expired" : "Active"
+        let used = key.text("lastUsedAt").isEmpty ? "never" : Words.date(key.text("lastUsedAt"))
+        return "\(key.text("prefix"))… · \(state) · last used \(used)"
+    }
+
+    private func usage(_ used: Int?, _ limit: Int?) -> String {
+        "\(Words.tokens(used)) of \(Words.tokens(limit)) tokens"
+    }
+
+    private func load() async {
+        await activity.run { overview = try await workspace.api.call("/api/me/api-keys") }
+    }
+
+    private func act(_ key: Record, _ action: ApiKeyAction) {
+        pending = nil
+        Task {
+            await activity.run {
+                let reply = try await action.change(for: key).send(using: workspace.api)
+                if case .rotate = action { secret = try ApiKeyAction.secret(from: reply).secret }
+            }
+            await load()
+        }
+    }
+}
+
+struct ApiKeyForm: View {
+    let workspace: Workspace
+    let models: [Record]
+    let created: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var activity = Activity()
+    @State private var secret: String?
+    @State private var name = ""
+    @State private var cap = ""
+    @State private var expiry = 0
+    @State private var allModels = true
+    @State private var chosen = Set<String>()
+
+    var body: some View {
+        if let secret {
+            SecretView(secret: secret) {
+                dismiss()
+                created()
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
+        Form {
+            ActivityRows(activity: activity)
+            Section {
+                TextField("Name", text: $name).accessibilityIdentifier("api-key-name")
+                TextField("Daily token limit (optional)", text: $cap)
+                Picker("Expires", selection: $expiry) {
+                    Text("Never").tag(0)
+                    Text("In 30 days").tag(30)
+                    Text("In 90 days").tag(90)
+                    Text("In 365 days").tag(365)
+                }
+            }
+            Section("Models") {
+                Toggle("Every current and future model", isOn: $allModels)
+                if !allModels {
+                    ForEach(models.filter { $0.flag("available") }) { model in
+                        Toggle(model.text("label", model.id), isOn: Binding(get: { chosen.contains(model.id) }, set: { on in
+                            if on { chosen.insert(model.id) } else { chosen.remove(model.id) }
+                        }))
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .navigationTitle("Create API key")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("Create") { create() }.accessibilityIdentifier("api-key-save") }
+        }
+    }
+
+    private func create() {
+        Task {
+            await activity.run {
+                let limit = cap.trimmingCharacters(in: .whitespaces)
+                guard limit.isEmpty || Int(limit) != nil else { throw CoreError("Enter the daily token limit as a whole number.") }
+                let action = ApiKeyAction.create(name: name, dailyTokenCap: Int(limit), models: allModels ? nil : Array(chosen).sorted(),
+                                                 expiryDays: expiry == 0 ? nil : expiry)
+                secret = try ApiKeyAction.secret(from: try await action.change().send(using: workspace.api)).secret
+            }
+        }
+    }
+}
+
+/// A new secret, shown once: never stored by the app.
+struct SecretView: View {
+    let secret: String
+    let close: () -> Void
+    var body: some View {
+        Form {
+            Section {
+                Text(secret).font(.system(.body, design: .monospaced)).textSelection(.enabled).accessibilityIdentifier("api-key-secret")
+                Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(secret) }
+            } footer: { Text("Copy it now. It is not shown again.") }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Your new key")
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } } }
+        .interactiveDismissDisabled()
+    }
+}
