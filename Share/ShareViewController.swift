@@ -38,6 +38,8 @@ private struct SharePicker: View {
     @State private var drop = SharedDrop()
     @State private var targets: [ShareTarget] = []
     @State private var choice = ""
+    /// The signed-in account the app last named. Without one, nothing is taken.
+    @State private var owner: SignIn?
     @State private var loading = true
     @State private var problem: String?
 
@@ -46,6 +48,8 @@ private struct SharePicker: View {
             Form {
                 if box == nil {
                     Text("This copy of Adastrion Code was signed without an App Group, so it can’t take shares. Use Open in Adastrion Code for files, or copy and paste.")
+                } else if !loading && owner == nil {
+                    Text("Open Adastrion Code and sign in, then share again.")
                 } else {
                     Section("Sharing") {
                         if loading { ProgressView() }
@@ -73,7 +77,7 @@ private struct SharePicker: View {
                     Button("Cancel") { box?.remove(drop); close() }
                 }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Add") { save() }.disabled(loading || box == nil || (drop.text.isEmpty && drop.files.isEmpty))
+                    Button("Add") { save() }.disabled(loading || box == nil || owner == nil || (drop.text.isEmpty && drop.files.isEmpty))
                 }
             }
         }
@@ -82,8 +86,10 @@ private struct SharePicker: View {
 
     private func load() async {
         defer { loading = false }
-        guard let box else { return }
-        targets = box.targets
+        guard let box, let saved = box.targets else { return }
+        owner = saved.owner
+        drop.owner = saved.owner
+        targets = saved.targets
         var lines: [String] = []
         for provider in providers {
             let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
@@ -131,6 +137,12 @@ private struct SharePicker: View {
 
     private func save() {
         guard let box else { return }
+        // Signed out or into another account since this sheet opened: its chats are no longer the app's.
+        guard let owner, box.targets?.owner == owner else {
+            box.remove(drop)
+            self.owner = nil
+            return
+        }
         if choice.hasPrefix("chat:") { drop.chat = String(choice.dropFirst(5)) }
         if choice.hasPrefix("project:") { drop.project = String(choice.dropFirst(8)) }
         do {

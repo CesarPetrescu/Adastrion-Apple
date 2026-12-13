@@ -1,7 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
 
+/// One sign-in: the server, the account and the client ID made at that sign-in, so it is new every time.
+/// Shares, the share sheet's chat list, background alert records and alert taps each belong to one, and
+/// nothing of one reaches another account or a later sign-in.
+public struct SignIn: Codable, Hashable, Sendable {
+    public let origin: String
+    public let account: String
+    public let client: String
+    public init(origin: String, account: String, client: String) {
+        self.origin = origin
+        self.account = account
+        self.client = client
+    }
+    /// For UserDefaults and notification payloads.
+    public var key: String { [origin, account, client].joined(separator: "\n") }
+}
+
 /// Something another app shared with Adastrion, waiting to become a composer draft. Nothing is sent.
+/// A failed import keeps it: what was placed leaves it (`text` empties, `files` shrink) and a chat it
+/// created becomes its `chat`, so a retry neither repeats text nor makes another chat.
 public struct SharedDrop: Codable, Identifiable, Equatable {
     public var id = UUID()
     public var created = Date()
@@ -12,11 +30,15 @@ public struct SharedDrop: Codable, Identifiable, Equatable {
     /// An existing chat, or nil for a new chat (in `project` when set).
     public var chat: String?
     public var project: String?
-    public init(text: String = "", files: [String] = [], chat: String? = nil, project: String? = nil) {
+    /// The sign-in the share sheet offered its chats for. Nil for a file opened before anyone signed in:
+    /// that one only ever becomes a new chat.
+    public var owner: SignIn?
+    public init(text: String = "", files: [String] = [], chat: String? = nil, project: String? = nil, owner: SignIn? = nil) {
         self.text = text
         self.files = files
         self.chat = chat
         self.project = project
+        self.owner = owner
     }
 }
 
@@ -32,9 +54,15 @@ public struct ShareTarget: Codable, Identifiable, Hashable {
     }
 }
 
+/// The signed-in account's recent chats and projects. Without it the share sheet takes nothing.
+public struct ShareTargets: Codable, Equatable {
+    public let owner: SignIn
+    public let targets: [ShareTarget]
+}
+
 /// One folder per drop under `root`. A drop counts once its `drop.json` exists, so a cancelled or
 /// interrupted share never imports half its files.
-public struct ShareBox {
+public struct ShareBox: Sendable {
     public let root: URL
     public init(root: URL) { self.root = root }
 
@@ -45,6 +73,19 @@ public struct ShareBox {
         let main = bundleID.hasSuffix(".share") ? String(bundleID.dropLast(6)) : bundleID
         let ids = (info["ALTAppGroups"] as? [String] ?? []) + ["group." + main]
         return ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// Without an App Group (the Mac, which runs outside the sandbox, or a signer that gave none): a folder
+    /// of this app's own under Application Support, never a name another program could share.
+    public static func local(support: URL, bundleID: String) -> ShareBox {
+        let app = bundleID.isEmpty ? "com.adastrion.code" : bundleID
+        return ShareBox(root: support.appendingPathComponent(app, isDirectory: true).appendingPathComponent("Shares", isDirectory: true))
+    }
+
+    /// iOS hands a file opened in the app over as a copy in the app's own Documents/Inbox. Only that copy may go.
+    public static func inboxCopy(_ file: URL, documents: URL) -> Bool {
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+        return file.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent().path == inbox
     }
 
     private func folder(_ drop: SharedDrop) -> URL { root.appendingPathComponent(drop.id.uuidString, isDirectory: true) }
@@ -72,7 +113,7 @@ public struct ShareBox {
         drop.files.append(slot.path)
     }
 
-    /// Marks the drop complete; the app imports it on its next activation.
+    /// Marks the drop complete, or records what an import already placed; the app imports it on its next activation.
     public func finish(_ drop: SharedDrop) throws {
         try FileManager.default.createDirectory(at: folder(drop), withIntermediateDirectories: true)
         try JSONEncoder().encode(drop).write(to: folder(drop).appendingPathComponent("drop.json"), options: .atomic)
@@ -96,18 +137,38 @@ public struct ShareBox {
         return folder(drop).appendingPathComponent(path)
     }
 
-    public func remove(_ drop: SharedDrop) { try? FileManager.default.removeItem(at: folder(drop)) }
-
-    /// Sign-out: drops and the recent chat list both go.
-    public func removeAll() { try? FileManager.default.removeItem(at: root) }
-
-    public var targets: [ShareTarget] {
-        guard let data = try? Data(contentsOf: root.appendingPathComponent("targets.json")) else { return [] }
-        return (try? JSONDecoder().decode([ShareTarget].self, from: data)) ?? []
+    /// A folder this box made: a drop ID holding only `drop.json` and numbered folders of one file each.
+    func made(_ name: String) -> Bool {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent(name, isDirectory: true)
+        guard UUID(uuidString: name)?.uuidString == name, let entries = try? fm.contentsOfDirectory(atPath: folder.path) else { return false }
+        return entries.allSatisfy { entry in
+            if entry == "drop.json" { return true }
+            guard !entry.isEmpty, entry.allSatisfy(\.isASCII), entry.allSatisfy(\.isNumber),
+                  let inner = try? fm.contentsOfDirectory(atPath: folder.appendingPathComponent(entry).path) else { return false }
+            return inner.count <= 1
+        }
     }
 
-    public func save(targets: [ShareTarget]) throws {
+    public func remove(_ drop: SharedDrop) {
+        if made(drop.id.uuidString) { try? FileManager.default.removeItem(at: folder(drop)) }
+    }
+
+    /// Sign-out: drops and the recent chat list go. Only what this box made, never the root or anything else in it.
+    public func removeAll() {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name == "targets.json" || made(name) {
+            try? fm.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
+    public var targets: ShareTargets? {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("targets.json")) else { return nil }
+        return try? JSONDecoder().decode(ShareTargets.self, from: data)
+    }
+
+    public func save(targets: [ShareTarget], owner: SignIn) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try JSONEncoder().encode(targets).write(to: root.appendingPathComponent("targets.json"), options: .atomic)
+        try JSONEncoder().encode(ShareTargets(owner: owner, targets: targets)).write(to: root.appendingPathComponent("targets.json"), options: .atomic)
     }
 }

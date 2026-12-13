@@ -11,8 +11,10 @@ import BackgroundTasks
 @MainActor enum BackgroundAlerts {
     static let task = "com.adastrion.code.alerts"
     private static let key = "background-alerts"
-    /// The open session. A background relaunch signs in from the Keychain instead.
-    static var session: CoreAPI?
+    /// The open workspace. A background launch signs in from the Keychain instead.
+    static weak var workspace: Workspace?
+    /// The check running now: the next one waits for it, so two never overwrite each other's record.
+    private static var last: Task<Void,Never>?
 
     private static var ledger: AlertLedger? {
         get { UserDefaults.standard.data(forKey:key).flatMap { try? JSONDecoder().decode(AlertLedger.self,from:$0) } }
@@ -24,10 +26,13 @@ import BackgroundTasks
     static var enabled: Bool { ledger != nil }
 
     /// Asks for permission, then records what is there now so only later changes alert.
-    static func enable(user: String) async -> String? {
+    static func enable() async -> String? {
+        guard let owner = Handoff.owner else { return nil }
         let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) ?? false
+        // Signed out while iOS asked: nothing to turn on.
+        guard Handoff.owner == owner else { return nil }
         guard allowed else { return "Allow notifications for Adastrion Code in Settings, then try again." }
-        ledger = AlertLedger(user:user)
+        ledger = AlertLedger(owner:owner)
         schedule()
         await check(post:false)
         return nil
@@ -58,23 +63,79 @@ import BackgroundTasks
         await check(post:true)
     }
 
-    static func check(post: Bool) async {
-        guard var record = ledger,
-              let api = session ?? (try? Vault.read()).flatMap({ try? CoreAPI(origin:Origin($0.origin),cookie:$0.token) }),
-              let chats = try? await api.call("/api/chats").records("chats") else { return }
-        let inbox = try? await api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"]).records("items")
-        guard ledger?.user == record.user else { return }
-        let alerts = record.review(chats:chats,inbox:inbox)
-        ledger = record
+    static func check(post: Bool) async { await serially { await run(post:post) } }
+
+    /// The app leaves the screen: what its chat list showed counts as seen. A request here could take in a
+    /// reply that arrived after the owner looked, and that reply would then never alert.
+    static func baseline(_ chats: [Record]) async {
+        await serially {
+            guard var record = ledger, record.owner == Handoff.owner else { return }
+            _ = record.review(chats:chats,inbox:nil)
+            ledger = record
+        }
+    }
+
+    private static func serially(_ work: @escaping @MainActor () async -> Void) async {
+        let previous = last
+        let next = Task { await previous?.value; await work() }
+        last = next
+        await next.value
+    }
+
+    private static func run(post: Bool) async {
+        guard let record = ledger else { return }
+        let owner = record.owner
+        // Still the sign-in this record belongs to, after every await.
+        let current = { ledger == record && (Handoff.owner ?? owner) == owner }
+        let api: CoreAPI
+        var token: String?
+        if let workspace, Handoff.owner == owner { api = workspace.api }
+        else if Handoff.owner == nil, let saved = try? Vault.read(),
+                SignIn(origin:saved.origin,account:owner.account,client:saved.client) == owner,
+                let cold = try? CoreAPI(origin:Origin(saved.origin),cookie:saved.token) { api = cold; token = saved.token }
+        else { return }
+        let chats: [Record]
+        do { chats = try await api.call("/api/chats",query:["include":"device"]).records("chats") }
+        catch {
+            if (error as? CoreError)?.status == 401, current() { expire(error,token:token) }
+            return
+        }
+        // Without the coworker list the mutes are unknown, so the Inbox waits for the next check.
+        let agents = try? await api.call("/api/agents").records("agents")
+        var inbox: [Record]?
+        if agents != nil { inbox = try? await api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"]).records("items") }
+        let silenced = Set((agents ?? []).filter { $0.flag("muted") || $0.text("state") == "archived" }.map(\.id))
+        guard current() else { return }
+        var next = record
+        let alerts = next.review(chats:chats,inbox:inbox,silenced:silenced)
+        ledger = next
         guard post else { return }
+        let center = UNUserNotificationCenter.current()
         for alert in alerts {
             let content = UNMutableNotificationContent()
             content.title = alert.title
             content.body = alert.body
             content.sound = .default
-            if let chat = alert.chat { content.userInfo = ["chat":chat] }
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:alert.id,content:content,trigger:nil))
+            var info = ["owner":owner.key]
+            if let chat = alert.chat { info["chat"] = chat }
+            content.userInfo = info
+            guard ledger == next, (Handoff.owner ?? owner) == owner else { return }
+            try? await center.add(UNNotificationRequest(identifier:alert.id,content:content,trigger:nil))
+            // Signed out while it was being added: take it back.
+            guard ledger == next, (Handoff.owner ?? owner) == owner else {
+                center.removePendingNotificationRequests(withIdentifiers:[alert.id])
+                center.removeDeliveredNotifications(withIdentifiers:[alert.id])
+                return
+            }
         }
+    }
+
+    /// A confirmed 401 for this record's sign-in: the same cleanup as signing out.
+    private static func expire(_ error: Error, token: String?) {
+        if let workspace { workspace.report(error); return }
+        guard let token, (try? Vault.read())?.token == token else { return }
+        Vault.clear()
+        Handoff.signOut()
     }
 }
 
@@ -89,7 +150,7 @@ struct BackgroundAlertToggle: View {
             busy = true
             Task {
                 defer { busy = false }
-                if value { problem = await BackgroundAlerts.enable(user:workspace.account.id) }
+                if value { problem = await BackgroundAlerts.enable() }
                 else { BackgroundAlerts.reset(); problem = nil }
                 on = BackgroundAlerts.enabled
             }

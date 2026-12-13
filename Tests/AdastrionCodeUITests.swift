@@ -105,6 +105,33 @@ final class AdastrionCodeUITests: XCTestCase {
         add(image)
     }
 
+    #if os(iOS)
+    /// A share that arrives while a sheet is open waits for the sheet to close rather than dismissing it.
+    @MainActor func testShareWaitsForOpenSheet() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace","--test-share-later"]
+        app.launch()
+        let tools = app.descendants(matching:.any)["open-tools"].firstMatch
+        XCTAssertTrue(tools.waitForExistence(timeout:20))
+        if !tools.isHittable { app.swipeUp() }
+        tools.tap()
+        let sheet = app.descendants(matching:.any)["tools-research"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout:12))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        XCTAssertFalse(app.buttons["Remove Route.txt"].waitForExistence(timeout:6),"the draft opens only after the sheet closes")
+        XCTAssertTrue(sheet.exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Remove Route.txt"].waitForExistence(timeout:12))
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = "Share after the sheet closed"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+    #endif
+
     @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
     @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
     @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }
