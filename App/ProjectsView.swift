@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AdastrionClient
+
+struct ProjectsView: View {
+    let workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var invitations: [Record] = []
+    @State private var problem: String?
+    @State private var busy = false
+    var body: some View {
+        List {
+            if let problem { Text(problem).foregroundStyle(.red) }
+            if !invitations.isEmpty {
+                Section("Invitations") {
+                    ForEach(invitations.indices, id:\.self) { i in
+                        let invitation = invitations[i]
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(invitation.text("projectName")).font(.headline)
+                            Text(invitation.text("invitedBy")).foregroundStyle(.secondary)
+                            HStack {
+                                Button("Accept") { respond(invitation, accept:true) }
+                                Button("Decline", role:.destructive) { respond(invitation, accept:false) }
+                            }.buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            Section("Membership and settings") {
+                ForEach(workspace.projects) { project in
+                    NavigationLink {
+                        ProjectEditor(workspace:workspace, group:project)
+                    } label: {
+                        LabeledContent(project.text("name"), value:project.text("role").capitalized)
+                    }
+                }
+                if workspace.projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Manage projects")
+        .disabled(busy)
+        .toolbar { Button("Done") { dismiss() } }
+        .task { await load() }
+        .refreshable { await workspace.refresh(); await load() }
+    }
+
+    private func load() async {
+        do { invitations = try await workspace.api.call("/api/project-invitations").records("invitations"); problem = nil }
+        catch { problem = error.localizedDescription }
+    }
+
+    private func respond(_ invitation: Record, accept: Bool) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await ProjectAction.invitation(accept:accept).change(for:invitation,actor:workspace.account.id).send(using:workspace.api)
+                await workspace.refresh()
+                await load()
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+struct ProjectEditor: View {
+    let workspace: Workspace
+    let group: Record
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var instructions = ""
+    @State private var email = ""
+    @State private var members: [Record] = []
+    @State private var skills: [Record] = []
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var confirmation: String?
+    @State private var pending: ProjectAction?
+    private var owner: Bool { group.text("role") == "owner" && group.text("ownerId") == workspace.account.id }
+    var body: some View {
+        Form {
+            if let problem { Text(problem).foregroundStyle(.red) }
+            Section("Project") {
+                TextField("Project name",text:$name)
+                TextField("Shared instructions",text:$instructions,axis:.vertical).lineLimit(3...10)
+                if owner {
+                    Button("Save changes") { submit(.edit(name:name,instructions:instructions)) }
+                }
+            }.disabled(!owner)
+            Section("Members") {
+                ForEach(members) { member in
+                    HStack {
+                        VStack(alignment:.leading) {
+                            Text(member.text("name",member.text("email")))
+                            Text(member.text("status") == "invited" ? "Invited" : member.text("role").capitalized)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if member.text("role") == "member" && (owner || member.id == workspace.account.id) {
+                            Menu {
+                                if owner && member.text("status") == "active" {
+                                    Button("Transfer ownership") {
+                                        pending = .transfer(member)
+                                        confirmation = "Make \(member.text("email")) the owner of \(name)? You will become a member."
+                                    }
+                                }
+                                Button(owner ? "Remove access" : "Leave project", role:.destructive) {
+                                    pending = .remove(member)
+                                    confirmation = "Remove \(member.text("email")) from \(name)?"
+                                }
+                            } label: { Label("Member actions",systemImage:"ellipsis.circle").labelStyle(.iconOnly) }
+                        }
+                    }
+                }
+                if owner {
+                    TextField("Account email",text:$email).autocorrectionDisabled()
+                        #if os(iOS)
+                        .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                        #endif
+                    Button("Invite member") {
+                        pending = .invite(email)
+                        confirmation = "Invite \(email) to join \(name) and access shared chats and files?"
+                    }.disabled(email.isEmpty)
+                }
+            }
+            if !skills.isEmpty {
+                Section("Project skills") {
+                    ForEach(skills) { skill in
+                        Toggle(skill.text("name"),isOn:Binding(get:{skill.flag("enabled")},set:{
+                            submit(.skill(skill.id,enabled:$0))
+                        })).disabled(!owner)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped).disabled(busy)
+        .navigationTitle(group.text("name"))
+        .confirmationDialog(confirmation ?? "", isPresented: Binding(get:{confirmation != nil}, set:{if !$0 {confirmation = nil}}), titleVisibility:.visible) {
+            Button("Confirm") { if let pending { submit(pending) } }
+            Button("Cancel",role:.cancel) { pending = nil }
+        }
+        .task {
+            name = group.text("name")
+            instructions = group.text("instructions")
+            await load()
+        }
+    }
+
+    private func load() async {
+        do {
+            members = try await workspace.api.call("/api/projects/\(group.id)/members").records("members")
+            skills = try await workspace.api.call("/api/projects/\(group.id)/skills").records("skills")
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func submit(_ action: ProjectAction) {
+        busy = true
+        problem = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await action.change(for:group,actor:workspace.account.id).send(using:workspace.api)
+                await workspace.refresh()
+                switch action {
+                case .transfer, .edit: dismiss()
+                case .remove(let member) where member.id == workspace.account.id: dismiss()
+                default: email = ""; await load()
+                }
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}

@@ -3,9 +3,11 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject, preferences
+    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record)
     var id: String {
         switch self {
+        case .projects: "projects"
+        case .manage(let project): "manage-" + project.id
         case .preferences: "preferences"
         case .create: "create"
         case .newProject: "project"
@@ -87,6 +89,8 @@ struct ClientView: View {
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
+                case .projects: ProjectsView(workspace: workspace)
+                case .manage(let group): ProjectEditor(workspace: workspace, group: group)
                 case .preferences: PreferencesView(workspace: workspace)
                 case .create(let projectID):
                     ChatForm(workspace: workspace, projectID: projectID, chat: nil, createProject: false, done: finish)
@@ -163,9 +167,13 @@ struct ClientView: View {
                         Spacer()
                         if project == group.id { Image(systemName:"checkmark") }
                     }
-                    .contextMenu { Button("New chat here") { sheet = .create(group.id) } }
+                    .contextMenu {
+                        Button("New chat here") { sheet = .create(group.id) }
+                        Button("Project settings") { sheet = .manage(group) }
+                    }
                 }
                 Button("New project",systemImage:"folder.badge.plus") { sheet = .newProject }
+                Button("Manage projects",systemImage:"person.2") { sheet = .projects }
             }
             Section {
                 Picker("Show",selection:$workspace.filter) {
