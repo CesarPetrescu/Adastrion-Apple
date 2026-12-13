@@ -7,15 +7,15 @@ import AdastrionClient
 final class AdminPage {
     let activity = Activity()
     var data = Record()
-    func load(_ workspace: Workspace, _ path: String, query: [String: String] = [:]) async {
-        await activity.run { data = try await workspace.api.call(path, query: query) }
+    func load(_ workspace: Workspace, _ path: String, query: [String: String] = [:], keeping: Bool = false) async {
+        await activity.run(keeping: keeping) { data = try await workspace.admin { try await workspace.api.call(path, query: query) } }
     }
     func send(_ workspace: Workspace, _ action: AdminAction, then path: String, _ message: String = "Saved") async {
-        await activity.run(message) { _ = try await action.change().send(using: workspace.api) }
-        let done = activity.done, problem = activity.problem
-        await load(workspace, path)
-        activity.done = done
-        if problem != nil { activity.problem = problem }
+        await activity.run(message) {
+            let change = try action.change()
+            _ = try await workspace.admin { try await change.send(using: workspace.api) }
+        }
+        await load(workspace, path, keeping: true)
     }
 }
 
@@ -119,7 +119,8 @@ struct AdminErrors: View {
         Task {
             await page.activity.run {
                 result = Record()
-                result = try await AdminAction.lookup(reference).change().send(using: workspace.api)
+                let change = try AdminAction.lookup(reference).change()
+                result = try await workspace.admin { try await change.send(using: workspace.api) }
             }
         }
     }
@@ -185,7 +186,7 @@ struct AdminRollouts: View {
                 Section {
                     Stepper("Per account · \(perAccount)", value: $perAccount, in: 1...100)
                     Stepper("Whole server · \(server)", value: $server, in: 1...1000)
-                    Button("Save") { saveCode(c) }
+                    Button("Save") { saveCode(c) }.disabled(perAccount == c.number("repliesPerAccount") && server == c.number("repliesServer"))
                     LabeledContent("Now", value: "\(code.data.object("replies").number("running") ?? 0) running · \(code.data.object("replies").number("waiting") ?? 0) waiting")
                 } header: { Text("AI replies at once for Code") } footer: { Text("Computers and API calls together.") }
             }
@@ -204,15 +205,17 @@ struct AdminRollouts: View {
         server = c.number("repliesServer") ?? server
     }
 
+    /// Only the limits edited here, in one write against the revision they were read at: a change made meanwhile is refused,
+    /// not undone. Afterwards a limit that was not edited shows the server's value, so a second Save cannot revert it either.
     private func saveCode(_ c: Record) {
+        let edited = (perAccount: perAccount == c.number("repliesPerAccount") ? nil : perAccount,
+                      server: server == c.number("repliesServer") ? nil : server)
         Task {
-            if perAccount != c.number("repliesPerAccount") {
-                await code.send(workspace, .codeReplies(field: "repliesPerAccount", value: perAccount, revision: c.number("revision") ?? 1), then: "/api/admin/code")
-            }
+            await code.send(workspace, .codeReplies(perAccount: edited.perAccount, server: edited.server, revision: c.number("revision") ?? 1),
+                            then: "/api/admin/code")
             let fresh = code.data.object("settings")
-            if server != fresh.number("repliesServer") && code.activity.problem == nil {
-                await code.send(workspace, .codeReplies(field: "repliesServer", value: server, revision: fresh.number("revision") ?? 1), then: "/api/admin/code")
-            }
+            if edited.perAccount == nil { perAccount = fresh.number("repliesPerAccount") ?? perAccount }
+            if edited.server == nil { server = fresh.number("repliesServer") ?? server }
         }
     }
 }
@@ -234,7 +237,7 @@ struct AdminLedger: View {
                 Button("Test connection") {
                     Task {
                         await page.activity.run {
-                            let reply = try await AdminAction.ledgerTest.change().send(using: workspace.api)
+                            let reply = try await workspace.admin { try await AdminAction.ledgerTest.change().send(using: workspace.api) }
                             page.activity.done = "Connected as " + reply.text("key", "the saved key")
                         }
                     }

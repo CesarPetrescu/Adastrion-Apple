@@ -25,12 +25,18 @@ public enum AccessAction {
             case "allowAlways", "allow": body["policy"] = "allow"; body["until"] = "forever"
             default: body["policy"] = option
             }
-            if body["policy"] as? String == "allow", let need = Self.confirmation[permission] {
+            if Self.needsConfirmation(line, option: option), let need = Self.confirmation[permission] {
                 guard confirmed else { throw CoreError("Confirm this first.") }
                 body["confirmed"] = [need]
             }
             return Change("/api/access/rule","PUT",body)
         }
+    }
+
+    /// Whether choosing `option` on `line` needs the person's confirmation: an Allow that needs one, unless the line already
+    /// allows (Core asks again only when the Allow is new, so a timed Allow made permanent goes straight through).
+    public static func needsConfirmation(_ line: Record, option: String) -> Bool {
+        option.hasPrefix("allow") && confirmation[line.text("permission")] != nil && line.text("setting") != "allow"
     }
 
     /// The confirmation an Allow of each permission needs (§4.8).

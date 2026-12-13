@@ -87,7 +87,7 @@ struct AccessSettings: View {
     private func ruleRow(_ line: Record) -> some View {
         let permission = line.text("permission")
         let selection = Binding<String>(get: { AccessAction.option(of: line) }, set: { option in
-            if option.hasPrefix("allow"), AccessAction.confirmation[permission] != nil, line.text("setting") != "allow" {
+            if AccessAction.needsConfirmation(line, option: option) {
                 pending = (line, option)
                 confirming = true
             } else {
@@ -118,17 +118,15 @@ struct AccessSettings: View {
         }
     }
 
-    private func load() async {
-        await activity.run { overview = try await workspace.api.call("/api/access") }
+    private func load(keeping: Bool = false) async {
+        await activity.run(keeping: keeping) { overview = try await workspace.api.call("/api/access") }
     }
 
     private func write(_ action: AccessAction) {
         pending = nil
         Task {
             await activity.run("Saved") { _ = try await action.change().send(using: workspace.api) }
-            let failed = activity.problem
-            await load()
-            if let failed { activity.problem = failed }
+            await load(keeping: true)
         }
     }
 }

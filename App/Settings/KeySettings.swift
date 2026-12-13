@@ -43,8 +43,8 @@ struct GitKeySettings: View {
         .refreshable { await load() }
     }
 
-    private func load() async {
-        await activity.run { keys = try await workspace.api.call("/api/git-keys").records("keys") }
+    private func load(keeping: Bool = false) async {
+        await activity.run(keeping: keeping) { keys = try await workspace.api.call("/api/git-keys").records("keys") }
     }
 
     private func create() {
@@ -53,9 +53,7 @@ struct GitKeySettings: View {
                 _ = try await GitKeyAction.create(name: name, projectID: project).change().send(using: workspace.api)
                 name = ""
             }
-            let message = activity.done
-            await load()
-            activity.done = message
+            await load(keeping: true)
         }
     }
 }
@@ -130,6 +128,7 @@ struct SshForm: View {
     @State private var draft = SshDraft()
     @State private var activity = Activity()
     @State private var checked: [Record] = []
+    @State private var removing = false
 
     var body: some View {
         Form {
@@ -158,7 +157,7 @@ struct SshForm: View {
                 }
             } header: { Text("Host keys") } footer: { Text("Paste them, or check them: Adastrion connects once and shows the server's keys.") }
             if let editing {
-                Section { Button("Remove connection", role: .destructive) { remove(editing) } }
+                Section { Button("Remove connection", role: .destructive) { removing = true } }
             }
         }
         .formStyle(.grouped)
@@ -169,6 +168,11 @@ struct SshForm: View {
             ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.accessibilityIdentifier("ssh-save") }
         }
         .onAppear { if let editing { draft = SshDraft(editing) } }
+        .confirmationDialog("Remove \(editing?.text("alias") ?? "")?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Remove connection", role: .destructive) { if let editing { remove(editing) } }
+        } message: {
+            Text("Agents can no longer run ssh \(editing?.text("alias") ?? "") with \(key.text("name")). Chats that use it fail until you add it again.")
+        }
     }
 
     private func check() {
@@ -196,6 +200,7 @@ struct ApiKeySettings: View {
     @State private var activity = Activity()
     @State private var overview = Record()
     @State private var creating = false
+    @State private var created: String?
     @State private var secret: String?
     @State private var pending: (key: Record, action: ApiKeyAction)?
     @State private var confirming = false
@@ -229,9 +234,9 @@ struct ApiKeySettings: View {
         .disabled(activity.busy)
         .task { await load() }
         .refreshable { await load() }
-        .sheet(isPresented: $creating) {
+        .sheet(isPresented: $creating, onDismiss: { created = nil }) {
             NavigationStack {
-                ApiKeyForm(workspace: workspace, models: overview.records("models")) { Task { await load() } }
+                ApiKeyForm(workspace: workspace, models: overview.records("models"), secret: $created) { await load(keeping: true) }
             }
         }
         .sheet(isPresented: Binding(get: { secret != nil }, set: { if !$0 { secret = nil } })) {
@@ -275,18 +280,23 @@ struct ApiKeySettings: View {
         "\(Words.tokens(used)) of \(Words.tokens(limit)) tokens"
     }
 
-    private func load() async {
-        await activity.run { overview = try await workspace.api.call("/api/me/api-keys") }
+    private func load(keeping: Bool = false) async {
+        await activity.run(keeping: keeping) { overview = try await workspace.api.call("/api/me/api-keys") }
     }
 
     private func act(_ key: Record, _ action: ApiKeyAction) {
         pending = nil
         Task {
             await activity.run {
-                let reply = try await action.change(for: key).send(using: workspace.api)
-                if case .rotate = action { secret = try ApiKeyAction.secret(from: reply).secret }
+                let change = try action.change(for: key)
+                guard case .rotate = action else { _ = try await change.send(using: workspace.api); return }
+                do { secret = try ApiKeyAction.secret(from: try await change.send(using: workspace.api)).secret }
+                catch let error where ApiKeyAction.uncertain(error) {
+                    throw CoreError("\(key.text("name")) may have been rotated without its new secret reaching this device, so its old secret may no longer work. "
+                        + "Check its prefix below; if it changed, rotate it again and update the apps that use it.")
+                }
             }
-            await load()
+            await load(keeping: true)
         }
     }
 }
@@ -294,10 +304,12 @@ struct ApiKeySettings: View {
 struct ApiKeyForm: View {
     let workspace: Workspace
     let models: [Record]
-    let created: () -> Void
+    /// The parent's: a key created while this sheet closes still reaches it.
+    @Binding var secret: String?
+    let finished: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var activity = Activity()
-    @State private var secret: String?
+    @State private var sending = false
     @State private var name = ""
     @State private var cap = ""
     @State private var expiry = 0
@@ -306,10 +318,7 @@ struct ApiKeyForm: View {
 
     var body: some View {
         if let secret {
-            SecretView(secret: secret) {
-                dismiss()
-                created()
-            }
+            SecretView(secret: secret) { dismiss() }
         } else {
             form
         }
@@ -340,23 +349,31 @@ struct ApiKeyForm: View {
             }
         }
         .formStyle(.grouped)
-        .disabled(activity.busy)
+        .disabled(sending)
+        .interactiveDismissDisabled(sending)
         .navigationTitle("Create API key")
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { Button("Create") { create() }.accessibilityIdentifier("api-key-save") }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(sending) }
+            ToolbarItem(placement: .confirmationAction) { Button("Create") { create() }.disabled(sending).accessibilityIdentifier("api-key-save") }
         }
     }
 
     private func create() {
+        guard !sending else { return }
+        sending = true
         Task {
             await activity.run {
                 let limit = cap.trimmingCharacters(in: .whitespaces)
                 guard limit.isEmpty || Int(limit) != nil else { throw CoreError("Enter the daily token limit as a whole number.") }
-                let action = ApiKeyAction.create(name: name, dailyTokenCap: Int(limit), models: allModels ? nil : Array(chosen).sorted(),
-                                                 expiryDays: expiry == 0 ? nil : expiry)
-                secret = try ApiKeyAction.secret(from: try await action.change().send(using: workspace.api)).secret
+                let change = try ApiKeyAction.create(name: name, dailyTokenCap: Int(limit), models: allModels ? nil : Array(chosen).sorted(),
+                                                     expiryDays: expiry == 0 ? nil : expiry).change()
+                do { secret = try ApiKeyAction.secret(from: try await change.send(using: workspace.api)).secret }
+                catch let error where ApiKeyAction.uncertain(error) {
+                    throw CoreError("The key may have been created without its secret reaching this device. If it is in your list, revoke it and create another.")
+                }
             }
+            await finished()
+            sending = false
         }
     }
 }

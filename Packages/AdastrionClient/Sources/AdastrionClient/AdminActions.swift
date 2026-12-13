@@ -8,7 +8,9 @@ public enum AdminAction {
     case update(Record, name: String, email: String, admin: Bool, enabled: Bool)
     case password(Record, String), signOut(Record), deleteUser(Record)
     case stopSandbox(String), sandboxLimit(Int)
-    case atlasReach(String, revision: Int), codeReplies(field: String, value: Int, revision: Int)
+    case atlasReach(String, revision: Int)
+    /// Only the limits that were edited, against the revision they were edited on: nil leaves a limit as it is.
+    case codeReplies(perAccount: Int?, server: Int?, revision: Int)
     case premium(userID: String, on: Bool), verified(userID: String, on: Bool)
     case apiPolicy(enabled: Bool?, maxKeys: Int?, revision: Int)
     case ledger(enabled: Bool), ledgerTest
@@ -47,9 +49,12 @@ public enum AdminAction {
         case let .atlasReach(level,revision):
             guard ["off","pilot","chats","chats_and_code"].contains(level) else { throw CoreError("Choose a level.") }
             return Change("/api/admin/atlas","PATCH",["reach":level,"expectedRevision":revision])
-        case let .codeReplies(field,value,revision):
-            guard ["repliesPerAccount","repliesServer"].contains(field), (1...10_000).contains(value) else { throw CoreError("Enter a positive number.") }
-            return Change("/api/admin/code","PATCH",[field:value,"expectedRevision":revision])
+        case let .codeReplies(perAccount,server,revision):
+            var body: [String:Any] = ["expectedRevision":revision]
+            if let perAccount { guard (1...100).contains(perAccount) else { throw CoreError("Enter 1 to 100 per account.") }; body["repliesPerAccount"] = perAccount }
+            if let server { guard (1...1000).contains(server) else { throw CoreError("Enter 1 to 1000 for the server.") }; body["repliesServer"] = server }
+            guard body.count > 1 else { throw CoreError("Nothing to save.") }
+            return Change("/api/admin/code","PATCH",body)
         case let .premium(user,on): return Change("/api/admin/premium/users/" + (try id(user)),"PUT",["premium":on])
         case let .verified(user,on): return Change("/api/admin/users/" + (try id(user)) + "/verified","PATCH",["verified":on])
         case let .apiPolicy(enabled,maxKeys,revision):

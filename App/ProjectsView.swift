@@ -96,7 +96,7 @@ struct ProjectEditor: View {
                 NavigationLink("Project board") { BoardView(workspace:workspace,project:group) }.accessibilityIdentifier("project-board")
                 NavigationLink("Coordinator and workers") { CoordinatorView(workspace:workspace,project:group) }
                 if workspace.account.flag("isAdmin") {
-                    NavigationLink("Continuous work") { ContinuousView(workspace:workspace,project:group) }
+                    NavigationLink("Continuous work") { ContinuousView(workspace:workspace,project:group).adminOnly(workspace) }
                 }
                 NavigationLink("Conversations and storage") { ProjectOverview(workspace:workspace,project:group) }
                 Button("Open on web") { page = .project(group.id) }
@@ -128,6 +128,7 @@ struct ProjectEditor: View {
         }
         .formStyle(.grouped).disabled(busy)
         .navigationTitle(group.text("name"))
+        .refreshesAccount(workspace)
         .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
         .confirmationDialog(confirmation ?? "", isPresented: Binding(get:{confirmation != nil}, set:{if !$0 {confirmation = nil}}), titleVisibility:.visible) {
             Button("Confirm") { if let pending { submit(pending) } }
