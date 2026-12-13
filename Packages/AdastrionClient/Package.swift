@@ -5,9 +5,17 @@ import PackageDescription
 let package = Package(
     name: "AdastrionClient",
     platforms: [.iOS(.v17), .macOS(.v14)],
-    products: [.library(name: "AdastrionClient", targets: ["AdastrionClient"])],
+    // AdastrionHost rides in the app's one product so the Mac app can import it without another package reference.
+    products: [.library(name: "AdastrionClient", targets: ["AdastrionClient", "AdastrionHost"])],
+    // CryptoKit on Apple platforms; swift-crypto provides the same API on Linux only.
+    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0")],
     targets: [
         .target(name: "AdastrionClient"),
-        .testTarget(name: "AdastrionClientTests", dependencies: ["AdastrionClient"])
+        .target(name: "AdastrionHost", dependencies: [
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))
+        ], resources: [.copy("Pi")]),
+        .executableTarget(name: "adastrion-host", dependencies: ["AdastrionHost"]),
+        .testTarget(name: "AdastrionClientTests", dependencies: ["AdastrionClient"]),
+        .testTarget(name: "AdastrionHostTests", dependencies: ["AdastrionHost"])
     ]
 )
