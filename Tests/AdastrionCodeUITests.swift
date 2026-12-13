@@ -278,14 +278,17 @@ final class AdastrionCodeUITests: XCTestCase {
         #else
         demo.tap()
         #endif
+        let patch = app.buttons["toggle-patch"]
         #if os(iOS)
         let session = app.descendants(matching: .any)["Fix route distance"].firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         session.tap()
+        // After a long idle wait a loaded simulator can drop this tap (CI 49106128137: no highlight, the list stayed).
+        // Tap once more only while the list is still showing.
+        if !patch.waitForExistence(timeout: 10), session.isHittable { session.tap() }
         #endif
 
-        let patch = app.buttons["toggle-patch"]
-        XCTAssertTrue(patch.waitForExistence(timeout: 10))
+        XCTAssertTrue(patch.waitForExistence(timeout: 20))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Code review"
         screenshot.lifetime = .keepAlways
