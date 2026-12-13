@@ -84,7 +84,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
             changed()
         }
         // signed out on Adastrion: no run of this computer's outlives it
-        channel.onRevoked = { [weak self] in self?.closing = true; self?.sessions.values.forEach { $0.stop([:], by: "host") } }
+        channel.onRevoked = { [weak self] in self?.closing = true; self?.sessions.values.forEach { $0.revoke(); $0.stop([:], by: "host") } }
         channel.sessions = { [weak self] in self?.sessions.values.map(\.hello) ?? [] }
         queue.sync { restore(server: state.server, deviceId: state.deviceId); enforce() }
     }
@@ -141,14 +141,17 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
                 for s in sessions.values { s.shutdown { ok in clean = clean && ok; left -= 1; if left == 0 { end(clean) } } }
             }
         }
-        queue.sync {
+        let close = { [self] in
             channel.stop()
             if gateway != nil { gateway.stop(); gateway = nil }
             sessions.values.forEach(unregister)
             sessions = [:]
             changed()
         }
-        return done
+        // past the deadline the answer never waits for the queue
+        guard done else { queue.async(execute: close); return false }
+        queue.sync(execute: close)
+        return true
     }
 
     public var status: Status { queue.sync { snapshot() } }
@@ -162,7 +165,8 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         case .stopped(let why): s.connection = why
         }
         s.lastError = lastError
-        s.folders = folders.map { FolderStatus(folder: $0, syncError: syncErrors[$0.id]) }
+        // a Forget not taken by Core yet shows from its saved record, after a relaunch and a failed retry too
+        s.folders = folders.map { FolderStatus(folder: $0, syncError: syncErrors[$0.id] ?? (denials[$0.id]?.forget != nil ? Self.notForgotten : nil)) }
         s.sessions = sessions.values.sorted { $0.meta.startedAt > $1.meta.startedAt }.map {
             SessionStatus(id: $0.chatId, folder: folder($0.meta.workspaceId)?.name ?? "Removed folder", running: $0.running, ready: $0.ready,
                           questions: $0.questions.count, generation: $0.generation, busy: $0.busy,
@@ -172,6 +176,8 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     func changed() { onChange(snapshot()) }
+
+    static let notForgotten = "Sync failed. Not forgotten yet (its work stays off): Adastrion has not removed it; it is asked again at every sync."
 
     func folder(_ id: String) -> HostState.Folder? { folders.first { $0.id == id } }
 
@@ -394,14 +400,11 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
 
     /// On the queue: the denials applied, and what they no longer cover stopped.
     private func enforce() {
-        folders = folders.map { f in
-            guard let d = denials[f.id] else { return f }
-            var f = f
-            if d.app != nil || d.forget != nil { f.appControl = false }
-            if d.atlas != nil || d.forget != nil { f.atlasDelegation = false }
-            return f
+        folders = folders.map { $0.counting(denials[$0.id]) }
+        for s in sessions.values where allowed(s.meta.workspaceId) != nil {
+            s.revoke() // what was queued for Pi does not reach it
+            if s.busy { s.stop([:], by: "host") }
         }
-        for s in sessions.values where s.busy && allowed(s.meta.workspaceId) != nil { s.stop([:], by: "host") }
         changed()
     }
 

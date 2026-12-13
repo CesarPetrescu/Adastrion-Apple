@@ -74,14 +74,12 @@ final class Session {
     /// An exited engine's tree is being swept: nothing launches before, and these wait for its result.
     private var cleaning = false
     private var afterExit: [(Bool, Int) -> Void] = []
-    /// The marker of the last ended engine whose tree no complete look found empty: looked at again by an idle stop
-    /// and by shutdown rather than assumed gone.
-    var unresolved: String?
+    /// The markers of ended engines whose trees no complete look found empty: looked at again by an idle stop and by
+    /// shutdown rather than assumed gone.
+    var unresolved: Set<String> = []
     /// Core's cursor has been taken once by this run of the host (its numbering starts over at a restart).
     private var resumed = false
-    private var stdin: FileHandle?
-    /// Pi's stdin, written in order off the host's queue: a Pi that stopped reading never holds up the host.
-    private let writer = DispatchQueue(label: "adastrion.host.pi-stdin")
+    private var input: PiInput?
     private var buffer = Data()
     private var stderrTail = Data()
     private var rpcNext = 0
@@ -324,6 +322,7 @@ final class Session {
             answered = []
             waiting.forEach { $0() }
             deliver()
+            host.changed() // idle again when Pi refused it and nothing else runs: Stop has nothing left to do
         }
     }
 
@@ -375,8 +374,8 @@ final class Session {
                            "--thinking", c["thinking"] as? String ?? "off", "--no-approve", "--no-extensions", "-e", ext.path]
             p.currentDirectoryURL = URL(fileURLWithPath: meta.cwd)
             p.environment = environment(agent)
-            let input = Pipe(), output = Pipe(), errors = Pipe()
-            p.standardInput = input; p.standardOutput = output; p.standardError = errors
+            let stdin = Pipe(), output = Pipe(), errors = Pipe()
+            p.standardInput = stdin; p.standardOutput = output; p.standardError = errors
             output.fileHandleForReading.readabilityHandler = { [weak self] h in
                 let data = h.availableData
                 guard let self else { return }
@@ -401,7 +400,7 @@ final class Session {
             buffer = Data()
             try p.run()
             process = p
-            stdin = input.fileHandleForWriting
+            input = PiInput(stdin.fileHandleForWriting)
             host.register(self)
             note(["type": "engine_started", "pid": Int(p.processIdentifier), "containment": "none"])
             handshake(ext, engine: e)
@@ -495,7 +494,7 @@ final class Session {
     private func exited(_ p: Process, generation g: Int, marker mark: String) {
         guard p === process else { return }
         let stderr = String(decoding: stderrTail.suffix(1000), as: UTF8.self)
-        process = nil; stdin = nil; ready = false; starting = false
+        process = nil; input = nil; ready = false; starting = false
         cleaning = true
         host.unregister(self)
         let pending = waiting
@@ -507,7 +506,7 @@ final class Session {
         let reason = p.terminationReason == .exit ? "exit" : "signal", code = Int(p.terminationStatus)
         // its own tree only (its marker), and no new engine before that is done
         sweep(mark, keep: nil) { [self] empty, killed in
-            if !empty { unresolved = mark } // an earlier unresolved one stays until a look clears it
+            if !empty { unresolved.insert(mark) }
             note(["type": "engine_exited", "reason": reason, "code": code, "cleanup": "unconfirmed", "empty": empty], at: g)
             cleaning = false
             let waiters = afterExit
@@ -539,11 +538,21 @@ final class Session {
     }
 
     private func write(_ rpc: Frame) {
-        guard let stdin, var data = try? JSONSerialization.data(withJSONObject: rpc) else { return }
+        guard let input, var data = try? JSONSerialization.data(withJSONObject: rpc) else { return }
         data.append(0x0a)
-        let line = data
-        // a Pi that ends closes the pipe and a stalled write fails (SIGPIPE is ignored)
-        writer.async { try? stdin.write(contentsOf: line) }
+        let id = rpc["id"] as? String
+        // dropped unwritten (revoke): a call for it is answered here, Pi never will
+        input.write(data) { [weak self] in
+            guard let id else { return }
+            self?.host.queue.async { self?.waiting.removeValue(forKey: id)?(["type": "response", "id": id, "success": false, "error": "Not given to Pi: this folder's access ended."]) }
+        }
+    }
+
+    /// This folder's access ended (Off, Forget, Core's Off, sign-out): nothing still queued for Pi reaches it, and a Pi
+    /// stuck in the middle of a line is ended.
+    func revoke() {
+        guard let input, let process else { return }
+        if input.drop() { end(process) }
     }
 
     private func read(_ data: Data) {
@@ -691,14 +700,8 @@ final class Session {
                 launchToken += 1
                 starting = false
                 if cleaning { return afterExit.append { finish(false, true, $0, $1) } }
-                // the last engine's tree was not confirmed empty: looked at again, not assumed
-                if let mark = unresolved {
-                    return sweep(mark, keep: nil) { [self] empty, killed in
-                        if empty, unresolved == mark { unresolved = nil }
-                        finish(false, true, empty, killed)
-                    }
-                }
-                return finish(false, true, true, 0)
+                // trees of ended engines not confirmed empty: looked at again, not assumed
+                return recheck(Array(unresolved)) { finish(false, true, $0, $1) }
             }
             let pid = p.processIdentifier, mark = marker
             write(["type": "clear_queue"])
@@ -740,11 +743,54 @@ final class Session {
     func shutdown(_ done: @escaping (Bool) -> Void) {
         failQueued(code: "stopped", message: "This computer stopped hosting Code work.")
         close()
-        if process != nil || cleaning { afterExit.append { empty, _ in done(empty) } }
-        else if let mark = unresolved { sweep(mark, keep: nil) { empty, _ in done(empty) } }
-        else { done(true) }
+        let earlier = Array(unresolved)
+        if process != nil || cleaning { afterExit.append { [self] empty, _ in recheck(earlier) { ok, _ in done(empty && ok) } } }
+        else { recheck(earlier) { ok, _ in done(ok) } }
+    }
+
+    /// Looks again at each of `marks` (trees left unresolved), one after another: whether every one was found empty
+    /// (those are forgotten), and how many processes were signalled.
+    private func recheck(_ marks: [String], clean: Bool = true, killed: Int = 0, _ done: @escaping (Bool, Int) -> Void) {
+        guard let mark = marks.first else { return done(clean, killed) }
+        sweep(mark, keep: nil) { [self] empty, k in
+            if empty { unresolved.remove(mark) }
+            recheck(Array(marks.dropFirst()), clean: clean && empty, killed: killed + k, done)
+        }
     }
 
     static func secret() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64URL }
+}
+
+/// Pi's stdin, written line by line in order off the host's queue: a Pi that stopped reading never holds up the host
+/// (when it ends, its pipe closes and a stalled write fails; SIGPIPE is ignored). Lines not written yet can be dropped.
+final class PiInput {
+    private let handle: FileHandle
+    private let queue = DispatchQueue(label: "adastrion.host.pi-stdin")
+    private let lock = NSLock()
+    private var epoch = 0, writing = false
+
+    init(_ handle: FileHandle) { self.handle = handle }
+
+    /// `dropped` runs instead (off the host's queue) when the line is dropped before it was written.
+    func write(_ line: Data, dropped: @escaping () -> Void = {}) {
+        lock.lock(); let e = epoch; lock.unlock()
+        queue.async { [self] in
+            lock.lock()
+            let current = e == epoch
+            if current { writing = true }
+            lock.unlock()
+            guard current else { return dropped() }
+            try? handle.write(contentsOf: line)
+            lock.lock(); writing = false; lock.unlock()
+        }
+    }
+
+    /// Drops every line not written yet; true when one is being written (Pi stopped reading in the middle of it).
+    /// ponytail: "being written" stands for "stuck"; a line Pi is still reading normally counts too, and its Pi ends
+    func drop() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        epoch += 1
+        return writing
+    }
 }
 #endif

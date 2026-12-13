@@ -22,6 +22,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+/// A folder as it counts on this computer (an Off or Forget made here applied), as the app shows it.
+func show(_ s: HostState) {
+    for f in s.counting {
+        let forgetting = s.denied?[f.id]?.forget != nil ? " · not forgotten yet (Adastrion has not removed it)" : ""
+        print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")\(forgetting)")
+    }
+}
+
 func link() throws -> CoreLink {
     guard let state = HostPaths.load(), state.signedIn else { fail("Not signed in. Run: adastrion-host login <server>") }
     return try CoreLink(state: state)
@@ -49,7 +57,7 @@ do {
     case ("status", _):
         guard let s = HostPaths.load() else { print("Not signed in."); break }
         print("\(s.server) · \(s.deviceName) · \(s.account.email)\(s.confirmedAt == nil ? " · not confirmed" : "")")
-        for f in s.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
+        show(s)
     case ("logout", _):
         // the sign-in is forgotten only by the process that holds the host folder
         do { try HostPaths.lock() } catch let e as HostError where e.code == "host_busy" {
@@ -59,7 +67,7 @@ do {
         if let e = r.local { fail("Not signed out: this computer could not forget its sign-in (\(e.localizedDescription)).") }
         print(r.revoked ? "Signed out." : "Signed out on this computer. Adastrion could not be reached: remove this device there to end its sign-in.")
     case ("folder", "list"):
-        for f in try link().state.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
+        show(try await link().state)
     case ("folder", "add"):
         guard args.count == 3 else { fail(usage) }
         let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)

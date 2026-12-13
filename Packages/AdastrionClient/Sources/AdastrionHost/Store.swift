@@ -24,6 +24,9 @@ public struct HostState: Codable, Equatable {
     /// files of earlier builds.
     public var denied: [String: Denial]?
 
+    /// As it counts here: a grant turned off, or a folder being forgotten, here is off whatever was saved for it.
+    public var counting: [Folder] { folders.map { $0.counting(denied?[$0.id]) } }
+
     /// The revision of the folder change that turned each off here (nil: not off here). Only a newer enable clears a
     /// grant's; only the folder's removal (or adding it again, newer) clears a Forget's.
     public struct Denial: Codable, Equatable {
@@ -45,6 +48,15 @@ public struct HostState: Codable, Equatable {
         /// The folder's identity (dev:ino) when it was registered: a folder at `path` with another one is not this one.
         public var canonicalId: String?
         public init(id: String, path: String, name: String) { self.id = id; self.path = path; self.name = name }
+
+        /// This folder as it counts with `d`, what was turned off or forgotten here, applied.
+        public func counting(_ d: Denial?) -> Folder {
+            guard let d else { return self }
+            var f = self
+            if d.app != nil || d.forget != nil { f.appControl = false }
+            if d.atlas != nil || d.forget != nil { f.atlasDelegation = false }
+            return f
+        }
     }
     public init(server: String, key: InstallationKey = InstallationKey()) { self.server = server; installationKey = key.raw }
     public var signedIn: Bool { !deviceId.isEmpty && !refreshToken.isEmpty }
@@ -119,10 +131,13 @@ public enum HostPaths {
         try HomeLock.acquire()
         let file = pending ? pendingFile : stateFile, slot = pending ? "#pending" : ""
         if state.deviceId.isEmpty && state.refreshToken.isEmpty {
+            // signed out only once both are gone (one already gone counts)
             #if os(macOS)
-            Keychain.delete(slot)
+            try Keychain.delete(slot)
             #endif
-            try? FileManager.default.removeItem(at: file)
+            guard unlink(file.path) == 0 || errno == ENOENT else {
+                throw HostError("state_unwritable", "Could not delete \(file.path): \(String(cString: strerror(errno))).")
+            }
             return
         }
         var state = state
@@ -143,7 +158,7 @@ public enum HostPaths {
     static func clearPending() throws {
         try HomeLock.acquire()
         #if os(macOS)
-        Keychain.delete("#pending")
+        try? Keychain.delete("#pending")
         #endif
         try? FileManager.default.removeItem(at: pendingFile)
     }
@@ -204,6 +219,12 @@ enum Keychain {
         guard status == errSecSuccess else { throw HostError("keychain", "The Keychain refused the sign-in (\(status)).") }
     }
 
-    static func delete(_ slot: String) { SecItemDelete(query(slot) as CFDictionary) }
+    /// Gone, or already gone.
+    static func delete(_ slot: String) throws {
+        let status = SecItemDelete(query(slot) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw HostError("keychain_failed", "Could not delete the sign-in from the Keychain (\(status)).")
+        }
+    }
 }
 #endif
