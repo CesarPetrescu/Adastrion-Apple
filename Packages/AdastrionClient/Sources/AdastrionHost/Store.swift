@@ -55,13 +55,16 @@ public enum HostPaths {
         #endif
     }
     static var stateFile: URL { home.appendingPathComponent("host.json") }
+    /// A sign-in nobody accepted here yet: kept apart from the accepted one, which it replaces only once accepted.
+    static var pendingFile: URL { home.appendingPathComponent("host-pending.json") }
 
     static func directory(_ url: URL) throws -> URL {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return url
     }
 
-    /// `data` written to a 0600 temporary file, flushed to disk, then renamed over `url` (atomic, durable).
+    /// `data` written to a 0600 temporary file, flushed to disk, then renamed over `url` and the rename flushed too
+    /// (atomic, durable).
     static func write(_ data: Data, to url: URL) throws {
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -73,36 +76,83 @@ public enum HostPaths {
             try handle.close()
         } catch { try? handle.close(); throw HostError("state_unwritable", "Could not write \(url.path): \(error.localizedDescription)") }
         guard rename(tmp.path, url.path) == 0 else { throw HostError("state_unwritable", "Could not save \(url.path).") }
+        let dir = open(url.deletingLastPathComponent().path, O_RDONLY)
+        if dir >= 0 { fsync(dir); close(dir) }
     }
 
-    public static func load() -> HostState? {
-        guard let data = try? Data(contentsOf: stateFile) else { return nil }
+    /// The accepted sign-in.
+    public static func load() -> HostState? { read(stateFile, slot: "") }
+    /// The sign-in in progress that nobody accepted here (the app or the command quit at the question): to revoke.
+    public static func loadPending() -> HostState? { read(pendingFile, slot: "#pending") }
+
+    static func read(_ file: URL, slot: String) -> HostState? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         guard var state = try? decoder.decode(HostState.self, from: data) else { return nil }
         #if os(macOS)
-        // a host.json of an earlier build still holds them: kept until the next save moves them to the Keychain
-        if let secrets = Keychain.read() { state.installationKey = secrets.installationKey; state.accessToken = secrets.accessToken; state.refreshToken = secrets.refreshToken }
+        // a host.json of an earlier build still holds them; a Keychain item holds them for one sign-in only, and one
+        // paired with another sign-in's host.json (an interrupted replacement, a restored backup) is never used
+        if let secrets = Keychain.read(slot) {
+            guard secrets.server == state.server, secrets.deviceId == state.deviceId else { return nil }
+            state.installationKey = secrets.installationKey; state.accessToken = secrets.accessToken; state.refreshToken = secrets.refreshToken
+        }
         #endif
         return state
     }
 
-    public static func save(_ state: HostState?) throws {
-        guard var state else {
+    /// Saves `state` as the accepted sign-in or (`pending`) the one in progress; a signed-out state removes it. Refused
+    /// while another process uses this host folder.
+    public static func save(_ state: HostState, pending: Bool = false) throws {
+        try HomeLock.acquire()
+        let file = pending ? pendingFile : stateFile, slot = pending ? "#pending" : ""
+        if state.deviceId.isEmpty && state.refreshToken.isEmpty {
             #if os(macOS)
-            Keychain.delete()
+            Keychain.delete(slot)
             #endif
-            try? FileManager.default.removeItem(at: stateFile)
+            try? FileManager.default.removeItem(at: file)
             return
         }
-        _ = try directory(home)
+        var state = state
         #if os(macOS)
-        try Keychain.write(.init(installationKey: state.installationKey, accessToken: state.accessToken, refreshToken: state.refreshToken))
+        try Keychain.write(.init(server: state.server, deviceId: state.deviceId, installationKey: state.installationKey,
+                                 accessToken: state.accessToken, refreshToken: state.refreshToken), slot)
         state.installationKey = Data(); state.accessToken = ""; state.refreshToken = ""
         #endif
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
-        try write(try encoder.encode(state), to: stateFile)
+        try write(try encoder.encode(state), to: file)
+    }
+
+    /// The sign-in in progress is gone (accepted, declined or revoked).
+    static func clearPending() throws {
+        try HomeLock.acquire()
+        #if os(macOS)
+        Keychain.delete("#pending")
+        #endif
+        try? FileManager.default.removeItem(at: pendingFile)
+    }
+}
+
+/// One host process per host folder (the app, `adastrion-host run` or a folder command), as the companion keeps one per
+/// installation (lock.ts): flock(2) on host.lock, held until the process ends however it ends. A second process
+/// refuses to write and says why. Close-on-exec, so Pi and its tools never inherit it.
+enum HomeLock {
+    private static var held: [String: Int32] = [:]
+    private static let guardian = NSLock()
+
+    static func acquire(_ home: URL = HostPaths.home) throws {
+        guardian.lock(); defer { guardian.unlock() }
+        let dir = try HostPaths.directory(home)
+        let path = dir.appendingPathComponent("host.lock").path
+        if held[path] != nil { return }
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw HostError("state_unwritable", "Could not open \(path).") }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw HostError("host_busy", "Another Adastrion host (the Mac app, or adastrion-host run or a folder command) is using \(dir.path). Quit it, then try again.")
+        }
+        held[path] = fd
     }
 }
 
@@ -110,14 +160,16 @@ public enum HostPaths {
 /// The installation key and tokens as one generic password of the login Keychain, per host home: Pi and the tools it
 /// runs read the host's folder (they run as you), but not this item without asking.
 enum Keychain {
-    struct Secrets: Codable { var installationKey: Data; var accessToken: String; var refreshToken: String }
+    /// The sign-in these belong to: a host.json of another server or device never gets them.
+    struct Secrets: Codable { var server: String; var deviceId: String; var installationKey: Data; var accessToken: String; var refreshToken: String }
 
-    static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Adastrion Host", kSecAttrAccount as String: HostPaths.home.path]
+    /// One item per host folder and slot ("" the accepted sign-in, "#pending" the one in progress).
+    static func query(_ slot: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Adastrion Host", kSecAttrAccount as String: HostPaths.home.path + slot]
     }
 
-    static func read() -> Secrets? {
-        var q = query
+    static func read(_ slot: String) -> Secrets? {
+        var q = query(slot)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
@@ -125,11 +177,11 @@ enum Keychain {
         return try? JSONDecoder().decode(Secrets.self, from: data)
     }
 
-    static func write(_ secrets: Secrets) throws {
+    static func write(_ secrets: Secrets, _ slot: String) throws {
         let data = try JSONEncoder().encode(secrets)
-        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        var status = SecItemUpdate(query(slot) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
-            var add = query
+            var add = query(slot)
             add[kSecValueData as String] = data
             add[kSecAttrLabel as String] = "Adastrion Host sign-in"
             status = SecItemAdd(add as CFDictionary, nil)
@@ -137,6 +189,6 @@ enum Keychain {
         guard status == errSecSuccess else { throw HostError("keychain", "The Keychain refused the sign-in (\(status)).") }
     }
 
-    static func delete() { SecItemDelete(query as CFDictionary) }
+    static func delete(_ slot: String) { SecItemDelete(query(slot) as CFDictionary) }
 }
 #endif

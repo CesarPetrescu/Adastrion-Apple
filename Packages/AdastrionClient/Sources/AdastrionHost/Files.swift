@@ -27,9 +27,12 @@ enum Git {
         return (p.terminationStatus, data)
     }
 
+    /// Git's output without its final newline: a path may start or end with a space.
     static func text(_ args: [String], cwd: String, env: [String: String] = [:]) -> String? {
         let r = run(args, cwd: cwd, env: env)
-        return r.status == 0 ? String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        guard r.status == 0 else { return nil }
+        let out = String(decoding: r.out, as: UTF8.self)
+        return out.hasSuffix("\n") ? String(out.dropLast()) : out
     }
 
     static func root(_ path: String) -> String? { text(["rev-parse", "--show-toplevel"], cwd: path) }
@@ -66,10 +69,12 @@ enum Git {
             throw HostError("git_unavailable", "Git could not create the worktree.")
         }
         let real = Folders.realPath(dir) ?? dir
-        let cwd = prefix.isEmpty ? real : real + "/" + prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard Folders.identity(cwd) != nil else {
+        let cwd = prefix.isEmpty ? real : real + "/" + (prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix)
+        // the checkout is the worktree made here, and the session's folder a real folder inside it (no link out)
+        guard text(["rev-parse", "--show-toplevel"], cwd: real) == real, Folders.realPath(cwd) == cwd, Folders.within(cwd, real),
+              Folders.identity(cwd) != nil else {
             removeWorktree(real, root: root)
-            throw HostError("workspace_unavailable", "The folder does not exist at that commit.")
+            throw HostError("workspace_unavailable", "The folder does not exist at that commit, or leads outside the worktree.")
         }
         return (real, branch, sha, cwd)
     }
@@ -137,9 +142,9 @@ enum Folders {
 
     static func within(_ path: String, _ base: String) -> Bool { path == base || path.hasPrefix(base + "/") }
 
-    /// What a session rooted at `root` may never show: the host's folder, unless the root is inside it (a worktree,
-    /// whose own folder is the one readable part of it).
-    static func deny(for root: String) -> [String] { within(root, hostHome) ? [] : [hostHome] }
+    /// What a session rooted at `root` may never show: the host's folder, unless the root is in the session's own
+    /// worktree (the one readable part of it).
+    static func deny(for root: String, chatId: String) -> [String] { within(root, hostHome + "/worktrees/" + chatId) ? [] : [hostHome] }
 
     /// `raw` inside `root` (canonical): no absolute path, `..` or control characters, the nearest existing ancestor
     /// resolved stays inside, and nothing of `deny` is reached.
@@ -171,16 +176,21 @@ extension CodeHost {
     /// here after a fresh look at Core's registrations, the folder and the session's folder are still the ones
     /// registered, and again just before the answer goes out.
     func files(_ method: String, id: String, session: Session, params: Frame, _ reply: @escaping (Result<Frame, HostError>) -> Void) {
-        let workspaceId = session.meta.workspaceId
+        let workspaceId = session.meta.workspaceId, chatId = session.chatId
         let cwd = session.meta.cwd, cwdId = session.meta.cwdId, start = session.meta.startTree, startedAt = session.meta.startedAt, held = session.running
         Task.detached { [self] in
             do {
                 try await sync()
                 if let e = queue.sync(execute: { allowed(workspaceId) }) { throw e }
                 try Folders.verify(cwd, id: cwdId)
-                let (kind, body, result) = try Self.answer(method, cwd: cwd, start: start, startedAt: startedAt, held: held, params: params)
+                let began = Date()
+                let (kind, body, result) = try Self.answer(method, cwd: cwd, chatId: chatId, start: start, startedAt: startedAt, held: held, params: params)
+                // a slow read (a big diff, a slow disk) answers only if Core still has the grant on afterwards
+                if Date().timeIntervalSince(began) > 1 { try await sync() }
                 queue.async { [self] in
                     if let e = allowed(workspaceId) { return reply(.failure(e)) }
+                    guard sessions[chatId] === session else { return reply(.failure(HostError("not_found", "This computer has no such session."))) }
+                    do { try Folders.verify(cwd, id: cwdId) } catch { return reply(.failure(error as? HostError ?? HostError("workspace_unavailable", "\(error)"))) }
                     for chunk in Wire.chunks(body, head: ["type": kind, "id": id]) { channel.send(chunk, windowed: false) }
                     reply(.success(result))
                 }
@@ -189,9 +199,9 @@ extension CodeHost {
         }
     }
 
-    static func answer(_ method: String, cwd: String, start: String?, startedAt: Date, held: Bool, params: Frame) throws -> (String, Data, Frame) {
+    static func answer(_ method: String, cwd: String, chatId: String, start: String?, startedAt: Date, held: Bool, params: Frame) throws -> (String, Data, Frame) {
         let json = { (o: Any) throws -> Data in try JSONSerialization.data(withJSONObject: o) }
-        let deny = Folders.deny(for: cwd)
+        let deny = Folders.deny(for: cwd, chatId: chatId)
         let inside = { try Folders.inside(cwd, params["path"] as? String ?? "", deny: deny) }
         switch method {
         case "files/get":

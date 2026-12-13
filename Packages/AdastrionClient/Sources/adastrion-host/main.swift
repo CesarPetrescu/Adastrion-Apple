@@ -31,6 +31,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 do {
     switch (args.first, args.dropFirst().first) {
     case ("login", let server?):
+        await CoreLink.dropPending()
         let link = try CoreLink(state: HostState(server: server))
         let grant = try await link.authorize(version: AdastrionHostInfo.version)
         print("To sign in, open \(grant.verificationURIComplete.isEmpty ? grant.verificationURI : grant.verificationURIComplete)")
@@ -58,7 +59,7 @@ do {
         guard args.count == 3 else { fail(usage) }
         let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
         let f = try await host.addFolder(URL(fileURLWithPath: args[2]))
-        print("Registered \(f.path) as \(f.id). App control and Atlas are off.")
+        print("Registered \(f.path) as \(f.id). App control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off").")
     case ("folder", "grant"):
         guard args.count == 5, ["app", "atlas"].contains(args[3]), ["on", "off"].contains(args[4]) else { fail(usage) }
         let link = try link()
@@ -71,7 +72,9 @@ do {
         }
         let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
         try await host.setGrants(folder.id, appControl: args[3] == "app" ? on : nil, atlasDelegation: args[3] == "atlas" ? on : nil)
-        print("\(args[3] == "app" ? "App control" : "Atlas delegation") is \(args[4]) for \(folder.path).")
+        // what counts on this computer now, not what was asked for
+        guard let now = host.status.folders.first(where: { $0.id == folder.id })?.folder else { fail("No such folder.") }
+        print("\(now.path): app control \(now.appControl ? "on" : "off") · Atlas \(now.atlasDelegation ? "on" : "off").")
     case ("folder", "forget"):
         guard args.count == 3 else { fail(usage) }
         let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
@@ -90,7 +93,13 @@ do {
         signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
         let stop = { (s: Int32) -> DispatchSourceSignal in
             let src = DispatchSource.makeSignalSource(signal: s)
-            src.setEventHandler { host.stopAll(); host.stop(); exit(0) }
+            // Pi and its tree end before the command does
+            src.setEventHandler {
+                Task {
+                    if !(await host.shutdown()) { FileHandle.standardError.write(Data("Some of Pi's processes may still be running.\n".utf8)) }
+                    exit(0)
+                }
+            }
             src.resume()
             return src
         }

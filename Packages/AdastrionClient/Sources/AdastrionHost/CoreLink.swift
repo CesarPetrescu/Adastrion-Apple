@@ -26,6 +26,8 @@ public actor CoreLink {
     let origin: URL
     let session: URLSession
     let persist: Bool
+    /// A sign-in nobody accepted here yet: saved apart from the accepted one, which it replaces only in `confirm`.
+    var pending: Bool
     /// Core's clock minus ours, from the Date header of its responses: signatures carry Core's time.
     var skew: TimeInterval = 0
     var refreshing: Task<String, Error>?
@@ -41,6 +43,13 @@ public actor CoreLink {
         origin = url
         self.session = session ?? URLSession(configuration: Self.configuration(), delegate: NoRedirect(), delegateQueue: nil)
         self.persist = persist
+        pending = state.confirmedAt == nil
+    }
+
+    /// A sign-in left half done (the app or the command quit at the question): signed out on Core, forgotten here.
+    public static func dropPending() async {
+        if let p = HostPaths.loadPending(), p.signedIn, let link = try? CoreLink(state: p) { await link.signOut() }
+        try? HostPaths.clearPending()
     }
 
     /// Ephemeral, without cookies, a credential store or a cache, like the app's CoreAPI: a device call carries only its
@@ -56,7 +65,7 @@ public actor CoreLink {
 
     public func update(_ change: (inout HostState) -> Void) throws {
         change(&state)
-        if persist { try HostPaths.save(state) }
+        if persist { try HostPaths.save(state, pending: pending) }
     }
 
     func url(_ path: String, socket: Bool = false) -> URL {
@@ -113,6 +122,7 @@ public actor CoreLink {
     /// Starts a sign-in with a fresh installation key and this computer's identity.
     public func authorize(version: String) async throws -> Grant {
         state = HostState(server: state.server, key: InstallationKey())
+        pending = true
         let host = ProcessInfo.processInfo.hostName
         let os = ProcessInfo.processInfo.operatingSystemVersionString
         let r = try await call("POST", "/api/code/device/authorize", body: [
@@ -170,7 +180,12 @@ public actor CoreLink {
             let device = r["device"] as? [String: Any]
             try update { $0.deviceName = device?["name"] as? String ?? name }
         }
-        try update { $0.confirmedAt = Date() }
+        // the accepted sign-in now, in place of any earlier one
+        var accepted = state
+        accepted.confirmedAt = Date()
+        if persist { try HostPaths.save(accepted); try HostPaths.clearPending() }
+        state = accepted
+        pending = false
     }
 
     /// Signs this device out on Core (signed with what it holds at rest) and forgets it here.

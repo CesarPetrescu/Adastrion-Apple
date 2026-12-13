@@ -53,10 +53,10 @@ final class HardeningTests: XCTestCase {
         return s
     }
 
-    func makeHost(_ folders: [HostState.Folder]) async throws -> (CodeHost, Sent) {
+    func makeHost(_ folders: [HostState.Folder], persist: Bool = false) async throws -> (CodeHost, Sent) {
         let config = CoreLink.configuration()
         config.protocolClasses = [Stub.self]
-        let link = try CoreLink(state: state(folders), session: URLSession(configuration: config), persist: false)
+        let link = try CoreLink(state: state(folders), session: URLSession(configuration: config), persist: persist)
         let host = try await CodeHost(link: link, version: "test")
         let sent = Sent()
         host.queue.sync { host.channel.tap = { sent.add($0) } }
@@ -93,14 +93,18 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         try "a\n".write(to: work.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         let root = work.path
-        XCTAssertEqual(Folders.deny(for: root), [home.path])
+        XCTAssertEqual(Folders.deny(for: root, chatId: "c"), [home.path])
         for p in ["state", "state/host.json", "./state/host.json", "state/sessions/x"] {
-            XCTAssertEqual(code { _ = try Folders.inside(root, p, deny: Folders.deny(for: root)) }, "forbidden_path", p)
+            XCTAssertEqual(code { _ = try Folders.inside(root, p, deny: Folders.deny(for: root, chatId: "c")) }, "forbidden_path", p)
         }
-        let (_, listing, _) = try CodeHost.answer("files/get", cwd: root, start: nil, startedAt: Date(), held: false, params: ["path": ""])
+        // only the session's own worktree is readable inside the host's folder
+        XCTAssertEqual(Folders.deny(for: home.path + "/worktrees/c/pkg", chatId: "c"), [])
+        XCTAssertEqual(Folders.deny(for: home.path + "/worktrees/other", chatId: "c"), [home.path])
+        XCTAssertEqual(Folders.deny(for: home.path + "/sessions/c", chatId: "c"), [home.path])
+        let (_, listing, _) = try CodeHost.answer("files/get", cwd: root, chatId: "c", start: nil, startedAt: Date(), held: false, params: ["path": ""])
         let names = ((try JSONSerialization.jsonObject(with: listing) as? Frame)?["entries"] as? [Frame])?.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, ["a.txt"])
-        XCTAssertEqual(code { _ = try CodeHost.answer("files/get", cwd: root, start: nil, startedAt: Date(), held: false, params: ["path": "state/host.json"]) }, "forbidden_path")
+        XCTAssertEqual(code { _ = try CodeHost.answer("files/get", cwd: root, chatId: "c", start: nil, startedAt: Date(), held: false, params: ["path": "state/host.json"]) }, "forbidden_path")
         guard Git.run(["init", "-q"], cwd: root).status == 0 else { throw XCTSkip("git is not installed") }
         let tree = try XCTUnwrap(Git.snapshot(root))
         XCTAssertEqual(Git.text(["ls-tree", "-r", "--name-only", tree], cwd: root), "a.txt")
@@ -143,6 +147,16 @@ final class HardeningTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: w.cwd + "/a.txt"))
         XCTAssertNil(code { _ = try Folders.inside(w.cwd, "a.txt") })
         XCTAssertEqual(code { _ = try Folders.inside(w.cwd, "../other/b.txt") }, "forbidden_path")
+        // a folder whose name starts and ends with a space is that folder in the checkout, not a neighbour
+        let spaced = try dir("repo/ pkg ")
+        try FileManager.default.createDirectory(atPath: repo + "/pkg ", withIntermediateDirectories: true)
+        try "s\n".write(toFile: spaced + "/s.txt", atomically: true, encoding: .utf8)
+        try "n\n".write(toFile: repo + "/pkg /n.txt", atomically: true, encoding: .utf8)
+        _ = Git.run(["add", "-A"], cwd: repo)
+        XCTAssertEqual(Git.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"], cwd: repo).status, 0)
+        let s = try Git.worktree(spaced, chatId: id(), base: nil)
+        XCTAssertEqual(s.cwd, s.path + "/ pkg ")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: s.cwd + "/s.txt"))
     }
 
     /// #4: Core's answer to a grant change never turns on here what this computer has off.
@@ -178,25 +192,140 @@ final class HardeningTests: XCTestCase {
         XCTAssertTrue(Stub.calls.contains { $0.0 == "PATCH" && $0.2["atlasDelegation"] as? Bool == false })
     }
 
-    /// #6: the grants and the session's folder are checked again when a prompt would reach Pi, and a revoked device
-    /// stops every session.
-    func testQueuedPromptIsCheckedAtDelivery() async throws {
+    /// #6: the grants and the session's folder are checked when a prompt is admitted (and again when it would reach
+    /// Pi); M8: a prompt that ended without Pi ends the same way when sent again, with a code Core does not retry.
+    func testPromptsAreCheckedAndFailuresReplayed() async throws {
         let f = folder(try dir("project"))
         let sub = try dir("project/sub")
-        let chat = id(), prompt = id()
+        let moved = id(), chat = id(), prompt = id(), failed = id()
         // the session's own folder is not the one it started in any more
-        try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: sub, cwdId: "0:0", server: server, deviceId: "dev-1"))
+        try saveMeta(Session.Meta(chatId: moved, workspaceId: f.id, cwd: sub, cwdId: "0:0", server: server, deviceId: "dev-1"))
+        var meta = Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1")
+        meta.commands = [.init(id: failed, outcome: "failed", code: "workspace_unavailable")]
+        try saveMeta(meta)
         let (host, sent) = try await makeHost([f])
-        host.queue.sync { host.handle(["type": "command", "chatId": chat, "commandId": prompt, "kind": "prompt", "generation": 0, "payload": ["message": "hi"]]) }
-        let meta = host.queue.sync { host.sessions[chat]!.meta }
-        XCTAssertEqual(meta.commands.first { $0.id == prompt }?.outcome, "failed")
-        XCTAssertEqual(meta.commands.first { $0.id == prompt }?.givenToPi, false)
-        XCTAssertTrue(sent.all.contains { $0["type"] as? String == "receipt" && $0["givenToPi"] as? Bool == false })
-        XCTAssertFalse(sent.all.contains { $0["type"] as? String == "receipt" && $0["givenToPi"] as? Bool == true })
+        host.queue.sync { host.handle(["type": "command", "chatId": moved, "commandId": prompt, "kind": "prompt", "generation": 0, "payload": ["message": "hi"]]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "workspace_unavailable")
+        XCTAssertEqual(sent.all.last?["ref"] as? String, prompt)
+        XCTAssertEqual(host.queue.sync { host.sessions[moved]!.meta.commands.count }, 0)
+        XCTAssertFalse(sent.all.contains { $0["type"] as? String == "receipt" })
+        // the failed one is listed as done with, and sent again gets a failure Core does not retry
+        let listed = host.queue.sync { host.sessions[chat]!.hello["commands"] as? [Frame] }
+        XCTAssertEqual(listed?.first?["givenToPi"] as? Bool, true)
+        host.queue.sync {
+            host.sessions[chat]!.resume(cursor: (0, 0), replica: .init())
+            host.handle(["type": "command", "chatId": chat, "commandId": failed, "kind": "prompt", "generation": 0, "payload": ["message": "hi"]])
+        }
+        XCTAssertEqual(sent.all.last { $0["type"] as? String == "receipt" }?["givenToPi"] as? Bool, true)
+        let event = sent.all.last { $0["type"] as? String == "session.event" }?["event"] as? Frame
+        XCTAssertEqual(event?["type"] as? String, "prompt_failed")
+        XCTAssertEqual(event?["code"] as? String, "prompt_refused")
         // App control off here: the next prompt is refused outright
         host.queue.sync { host.folders[0].appControl = false }
         host.queue.sync { host.handle(["type": "command", "chatId": chat, "commandId": id(), "kind": "prompt", "generation": 0, "payload": ["message": "hi"]]) }
         XCTAssertEqual(sent.all.last?["code"] as? String, "registration_disabled")
+    }
+
+    /// H1: an Off counts here at once, before it is saved or Core hears of it, and stays off when the save fails;
+    /// the folder shows the failure instead of turning back on.
+    func testLocalOffSurvivesAFailedSave() async throws {
+        let f = folder(try dir("project"))
+        let (host, sent) = try await makeHost([f], persist: true)
+        // host.json cannot be replaced: every save fails
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("host.json/blocked"), withIntermediateDirectories: true)
+        let seen = Sent()
+        Stub.reset { method, path, body in
+            if method == "PATCH" { seen.add(["offHere": host.queue.sync { host.folders.first?.appControl == false }]) }
+            if method == "DELETE" { return (503, ["error": "unavailable"]) }
+            return self.workspaces([["id": f.id, "appControl": true, "atlasDelegation": true]])(method, path, body)
+        }
+        do { try await host.setGrants(f.id, appControl: false); XCTFail("a failed save was not reported") }
+        catch { XCTAssertEqual((error as? HostError)?.code, "sync_failed") }
+        XCTAssertEqual(seen.all.first?["offHere"] as? Bool, true) // off before Core was asked
+        XCTAssertTrue(Stub.calls.contains { $0.0 == "PATCH" && $0.2["appControl"] as? Bool == false }) // and Core told anyway
+        let now = host.status.folders.first
+        XCTAssertEqual(now?.folder.appControl, false)
+        XCTAssertNotNil(now?.syncError)
+        XCTAssertEqual(host.queue.sync { host.allowed(f.id) }?.code, "registration_disabled")
+        // Core still has it on and the disk still fails: a sync keeps it off and tells Core again
+        try? await host.sync()
+        XCTAssertEqual(host.status.folders.first?.folder.appControl, false)
+        XCTAssertEqual(Stub.calls.filter { $0.0 == "PATCH" && $0.2["appControl"] as? Bool == false }.count, 2)
+        // a forget Core does not take: its work stays off and the folder stays listed with the error
+        do { try await host.forget(f.id); XCTFail("a failed forget was not reported") } catch { XCTAssertEqual((error as? HostError)?.code, "sync_failed") }
+        XCTAssertEqual(host.status.folders.map { $0.folder.atlasDelegation }, [false])
+        XCTAssertTrue(host.status.folders.first?.syncError?.contains("Not forgotten") == true)
+        _ = sent
+    }
+
+    /// H7: one process per host folder; a second one refuses to write and says why.
+    func testHomeIsLockedToOneProcess() throws {
+        let other = work.appendingPathComponent("other-home")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let fd = open(other.appendingPathComponent("host.lock").path, O_RDWR | O_CREAT, 0o600)
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(code { try HomeLock.acquire(other) }, "host_busy")
+        close(fd)
+        XCTAssertNil(code { try HomeLock.acquire(other) })
+        XCTAssertNil(code { try HomeLock.acquire(other) })
+    }
+
+    /// H2: a sign-in nobody accepted here is kept apart and never replaces the accepted one until it is accepted.
+    func testUnacceptedSignInIsStagedApart() async throws {
+        #if os(macOS)
+        throw XCTSkip("macOS keeps the secrets in the login Keychain")
+        #else
+        var accepted = state([])
+        accepted.deviceName = "old"
+        try HostPaths.save(accepted)
+        var fresh = HostState(server: server)
+        fresh.deviceId = "dev-2"; fresh.refreshToken = "r2"
+        let link = try CoreLink(state: fresh)
+        try await link.update { $0.deviceName = "new" }
+        XCTAssertEqual(HostPaths.load()?.deviceName, "old")
+        XCTAssertEqual(HostPaths.loadPending()?.deviceId, "dev-2")
+        try await link.confirm(name: nil)
+        XCTAssertEqual(HostPaths.load()?.deviceId, "dev-2")
+        XCTAssertNotNil(HostPaths.load()?.confirmedAt)
+        XCTAssertNil(HostPaths.loadPending())
+        #endif
+    }
+
+    /// M11: a session file this version cannot read (newer, damaged) is set aside, never dropped or given to this
+    /// sign-in; a start for a chat whose folder is another sign-in's sets that aside too. H6: a host shut down starts
+    /// nothing.
+    func testUnreadableSessionsAreSetAside() async throws {
+        let f = folder(try dir("project"))
+        let newer = id(), broken = id(), first = id(), elsewhere = id()
+        var m = Session.Meta(chatId: newer, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1")
+        m.format = 2
+        try saveMeta(m)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("sessions/\(broken)"), withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: home.appendingPathComponent("sessions/\(broken)/meta.json"))
+        var old = Session.Meta(chatId: first, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1")
+        old.format = nil
+        try saveMeta(old)
+        try saveMeta(Session.Meta(chatId: elsewhere, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: "https://other.example", deviceId: "dev-9"))
+        Stub.reset(workspaces([["id": f.id, "appControl": true, "atlasDelegation": true]]))
+        let (host, sent) = try await makeHost([f])
+        XCTAssertEqual(host.queue.sync { Array(host.sessions.keys) }, [first])
+        let aside = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("quarantine").path)
+        XCTAssertEqual(Set(aside.map { String($0.prefix(36)) }), [newer, broken])
+        XCTAssertTrue(host.status.lastError?.contains("set aside") == true)
+        host.queue.sync { host.handle(["type": "rpc.req", "id": "s1", "method": "session/start", "chatId": elsewhere, "params": ["workspaceId": f.id, "mode": "direct"]]) }
+        await until("the start") { sent.first { $0["id"] as? String == "s1" } != nil }
+        XCTAssertEqual(sent.first { $0["id"] as? String == "s1" }?["ok"] as? Bool, true)
+        XCTAssertEqual(host.queue.sync { host.sessions[elsewhere]?.meta.server }, server)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("quarantine").path).count, 3)
+        // a folder inside the host's own state is never registered
+        do { _ = try await host.addFolder(home.appendingPathComponent("sessions")); XCTFail("registered host state") }
+        catch { XCTAssertEqual((error as? HostError)?.code, "forbidden_path") }
+        let clean = await host.shutdown()
+        XCTAssertTrue(clean)
+        XCTAssertEqual(host.queue.sync { host.allowed(f.id) }?.code, "device_offline")
+        host.queue.sync { host.handle(["type": "rpc.req", "id": "s2", "method": "session/start", "chatId": id(), "params": ["workspaceId": f.id, "mode": "direct"]]) }
+        await until("the refused start") { sent.first { $0["id"] as? String == "s2" } != nil }
+        XCTAssertEqual((sent.first { $0["id"] as? String == "s2" }?["error"] as? Frame)?["code"] as? String, "device_offline")
     }
 
     /// #7: a sweep kills what carries the session's marker, whatever it is called, and says when nothing is left; a
@@ -208,7 +337,9 @@ final class HardeningTests: XCTestCase {
         p.arguments = ["30"]
         p.environment = [Sweep.variable: marker]
         try p.run()
-        await until("the marked process") { !Sweep.marked(marker).isEmpty }
+        await until("the marked process") { Sweep.marked(marker)?.isEmpty == false }
+        // markers match whole: another engine's that starts the same is not this one's
+        XCTAssertEqual(Sweep.marked(String(marker.dropLast())), [])
         let r = Sweep.sweep(marker)
         XCTAssertTrue(r.empty)
         XCTAssertEqual(r.killed, 1)
@@ -276,6 +407,13 @@ final class HardeningTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: moved)
         XCTAssertNil(PiExtension.cached(cache, bundle: bundle))
         XCTAssertThrowsError(try PiExtension.install(["sha256": "../" + bundle.dropFirst(3), "files": entries], home: home))
+        // M9: starts publishing the same bundle at once all get one checked copy
+        try FileManager.default.removeItem(at: cache)
+        let results = Sent()
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            results.add(["ok": (try? PiExtension.install(["sha256": bundle, "files": entries], home: home)).map { PiExtension.cached($0.deletingLastPathComponent(), bundle: bundle) != nil } ?? false])
+        }
+        XCTAssertEqual(results.all.map { $0["ok"] as? Bool }, Array(repeating: true, count: 8))
     }
 
     /// #11: frames for another generation or an older controller never reach the current run; Atlas never answers a
@@ -296,6 +434,11 @@ final class HardeningTests: XCTestCase {
             host.handle(["type": "controller", "chatId": chat, "controllerRevision": 4])
         }
         XCTAssertEqual(host.queue.sync { host.sessions[chat]!.controller?["controllerRevision"] as? Int }, 5)
+        // settings for another engine are not this one's
+        host.queue.sync { host.handle(["type": "reconfigure", "chatId": chat, "generation": 1, "config": ["model": "Other"]]) }
+        XCTAssertNil(host.queue.sync { host.sessions[chat]!.meta.config })
+        host.queue.sync { host.handle(["type": "reconfigure", "chatId": chat, "generation": 2, "config": ["model": "Other"]]) }
+        XCTAssertNotNil(host.queue.sync { host.sessions[chat]!.meta.config })
         host.queue.sync { host.handle(["type": "answer", "chatId": chat, "questionId": "q", "requestKey": "a1", "atlas": true, "response": ["confirmed": true]]) }
         XCTAssertEqual(sent.all.last?["code"] as? String, "forbidden")
         host.queue.sync { host.handle(["type": "answer", "chatId": chat, "questionId": "q", "requestKey": "a2", "response": ["confirmed": true]]) }

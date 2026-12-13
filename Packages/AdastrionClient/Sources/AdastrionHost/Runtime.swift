@@ -126,8 +126,13 @@ enum PiExtension {
     }
 
     static let name = #"^[a-z0-9-]+\.ts$"#
+    /// One publication at a time (other processes are kept out by the home lock): a copy another start just put in place
+    /// and checked is used, never replaced under a Pi loading it.
+    /// ponytail: one lock for every digest; a lock per digest if two bundles ever install at once.
+    static let publishing = NSLock()
 
     static func install(_ r: [String: Any], home: URL) throws -> URL {
+        publishing.lock(); defer { publishing.unlock() }
         guard let bundle = r["sha256"] as? String, bundle.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
               let files = r["files"] as? [[String: Any]], !files.isEmpty else {
             throw HostError("bad_response", "Core sent no Pi extension.")
