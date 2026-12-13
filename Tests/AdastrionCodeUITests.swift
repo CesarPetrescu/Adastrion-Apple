@@ -72,16 +72,19 @@ final class AdastrionCodeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--test-workspace"]
         app.launch()
-        for id in ["open-chat-personal","Chat actions","Chat tools and workers","worker-25d7c288-5af1-46cf-853f-08df973e8958"] {
-            let item = app.descendants(matching:.any)[id].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout:15),id)
+        // Each tap waits for what it opens. A loaded simulator can wait a minute for the app to idle and then
+        // drop a tap (CI 49090417989: the Chat actions menu stayed open), so a tap is repeated once, only when
+        // nothing happened: the item is still hittable and what it opens is not there.
+        let path = ["open-chat-personal","Chat actions","Chat tools and workers","worker-25d7c288-5af1-46cf-853f-08df973e8958","worker-check-sample-check"]
+        var item = app.descendants(matching:.any)[path[0]].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:15),path[0])
+        for next in path.dropFirst().map({ app.descendants(matching:.any)[$0].firstMatch }) + [app.staticTexts["Distance verified"]] {
             if !item.isHittable { app.swipeUp() }
             item.tap()
+            if !next.waitForExistence(timeout:20), item.exists, item.isHittable { item.tap() }
+            XCTAssertTrue(next.waitForExistence(timeout:20),next.debugDescription)
+            item = next
         }
-        let check = app.descendants(matching:.any)["worker-check-sample-check"].firstMatch
-        XCTAssertTrue(check.waitForExistence(timeout:12))
-        check.tap()
-        XCTAssertTrue(app.staticTexts["Distance verified"].waitForExistence(timeout:8))
         let image = XCTAttachment(screenshot:app.screenshot())
         image.name = "Worker verification"
         image.lifetime = .keepAlways
@@ -187,8 +190,9 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertLessThan(chat.frame.minY, toggle.frame.minY)
         let open = project.exists
         toggle.tap()
+        // Waits on the row itself: CI has shown a toggle applying ~3 s after its tap.
         let flipped = NSPredicate(format:"exists == %@", NSNumber(value:!open))
-        wait(for:[XCTNSPredicateExpectation(predicate:flipped, object:project)], timeout:5)
+        wait(for:[XCTNSPredicateExpectation(predicate:flipped, object:project)], timeout:20)
         if !open {
             let image = XCTAttachment(screenshot:app.screenshot())
             image.name = "Sidebar with projects open"
@@ -200,7 +204,7 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout:20))
         XCTAssertEqual(project.exists, !open, "projects section state is remembered")
         toggle.tap()
-        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == %@", NSNumber(value:open)), object:project)], timeout:5)
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == %@", NSNumber(value:open)), object:project)], timeout:20)
     }
     #endif
 

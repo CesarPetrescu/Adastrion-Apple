@@ -27,4 +27,13 @@ sys.exit("No available iPhone simulator")
 esac
 mkdir -p build
 result="$PWD/build/$1-$(date +%s).xcresult"
-xcodebuild "${args[@]}" -parallel-testing-enabled NO -resultBundlePath "$result" -quiet test
+# -quiet hides why a test failed; print the failures from the result bundle.
+xcodebuild "${args[@]}" -parallel-testing-enabled NO -resultBundlePath "$result" -quiet test || {
+    status=$?
+    xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
+import json, sys
+for failure in json.load(sys.stdin).get("testFailures", []):
+    print("FAILED", failure.get("testName"), "-", failure.get("failureText"))
+' || true
+    exit "$status"
+}
