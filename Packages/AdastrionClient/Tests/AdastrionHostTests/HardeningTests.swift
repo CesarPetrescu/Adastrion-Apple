@@ -69,7 +69,7 @@ final class HardeningTests: XCTestCase {
         try JSONEncoder().encode(meta).write(to: d.appendingPathComponent("meta.json"))
     }
 
-    func until(_ what: String, _ check: () -> Bool) async {
+    func until(_ what: String, _ check: @escaping () -> Bool) async {
         for _ in 0..<500 { if check() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
         XCTFail("timed out waiting for \(what)")
     }
