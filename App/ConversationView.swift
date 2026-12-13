@@ -6,7 +6,7 @@ struct ConversationView: View {
     @Bindable var workspace: Workspace
     let chat: Record
     @State private var chatTools = false
-    @State private var advanced: ServerPage?
+    @State private var advanced = false
     @State private var transfers = false
     @State private var inspector = false
     @State private var settings = false
@@ -64,16 +64,14 @@ struct ConversationView: View {
                     Button("Files and transfers",systemImage:"folder") { transfers = true }
                 }
                 Button("Chat tools and workers") { chatTools = true }
-                Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") {
-                    advanced = chat.isCode ? .codeChat(chat.id) : .chat(chat.id)
-                }
+                Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") { advanced = true }
                 Button("Find in conversation",systemImage:"magnifyingglass") { finding = true; follow = false }
                 Button("Reload conversation") { Task { await workspace.load(chat.id) } }
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
         }
         .sheet(isPresented:$chatTools) { ChatToolsView(workspace:workspace,chat:chat) }
-        .sheet(item:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(isPresented:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { ChatWorkspaceView(workspace:workspace,chat:chat) }
         .sheet(isPresented:$transfers) {
             NavigationStack { TransfersView(workspace:workspace,chat:chat) }
                 #if os(macOS)
@@ -153,7 +151,7 @@ struct ConversationView: View {
                             description:Text(chat.text("model")))
                     }
                     ForEach(posts) { post in
-                        PostView(api:workspace.api,post:post)
+                        PostView(api:workspace.api,post:post) { workspace.typeMessage($0,in:chat,editor:workspace.composerEpoch[chat.id, default:0]) }
                             .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
                             .id(post.id)
                     }
@@ -302,6 +300,7 @@ private struct QuestionView: View {
 private struct PostView: View {
     let api: CoreAPI
     let post: Post
+    var choose: (String) -> Void = { _ in }
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
             if !post.tool.isEmpty {
@@ -320,6 +319,7 @@ private struct PostView: View {
                     FormattedText(text:post.text).foregroundStyle(post.failed ? Color.red : Color.primary)
                     ShareLink(item:post.text) { Label("Share",systemImage:"square.and.arrow.up").font(.caption) }
                 }
+                ForEach(post.visuals.indices,id:\.self) { VisualView(spec:post.visuals[$0],choose:choose) }
             }
         }
     }

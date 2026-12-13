@@ -93,10 +93,13 @@ struct ProjectEditor: View {
             Section("Collaboration") {
                 NavigationLink("Group chats") { GroupsView(workspace:workspace,group:group) }
                     .accessibilityIdentifier("project-groups")
-                Button("Project board") { page = .board(group.id) }
-                Button("Coordinator and workers") { page = .coordinator(group.id) }
-                Button("Continuous work") { page = .continuous(group.id) }
-                Button("Project overview") { page = .project(group.id) }
+                NavigationLink("Project board") { BoardView(workspace:workspace,project:group) }.accessibilityIdentifier("project-board")
+                NavigationLink("Coordinator and workers") { CoordinatorView(workspace:workspace,project:group) }
+                if workspace.account.flag("isAdmin") {
+                    NavigationLink("Continuous work") { ContinuousView(workspace:workspace,project:group) }
+                }
+                NavigationLink("Conversations and storage") { ProjectOverview(workspace:workspace,project:group) }
+                Button("Open on web") { page = .project(group.id) }
             }
             Section("Members") {
                 ForEach(members) { member in

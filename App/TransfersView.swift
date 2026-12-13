@@ -113,6 +113,10 @@ struct TransfersView: View {
                     }
                 }
                 if let preview { Text(preview).font(.caption.monospaced()).textSelection(.enabled) }
+                if uploadAllowed {
+                    NavigationLink("Edit as text") { TextFileEditor(workspace:workspace,source:.workspace(chat:chat.id,path:file)) }
+                        .accessibilityIdentifier("workspace-edit")
+                }
             }
             Picker("Destination",selection:$target) {
                 Text("Export to this device").tag("")

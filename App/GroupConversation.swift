@@ -28,6 +28,8 @@ struct GroupConversation: View {
     @State private var correction = ""
     @State private var confirm: GroupAction?
     @State private var question = ""
+    @State private var settings = false
+    @State private var thread: String?
 
     private var root: String { "/api/rooms/" + id }
     private var can: Record { room.object("can") }
@@ -54,6 +56,8 @@ struct GroupConversation: View {
             }
         }
         .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+        .navigationDestination(isPresented:$settings) { RoomSettingsView(workspace:workspace,project:project,id:id) }
+        .navigationDestination(item:$thread) { GroupConversation(workspace:workspace,project:project,id:$0) }
         .alert("Edit message",isPresented:Binding(get:{ editing != nil },set:{ if !$0 { editing = nil } }),presenting:editing) { message in
             TextField("Message",text:$correction)
             Button("Save") { submit(.edit(message,correction)) }
@@ -79,7 +83,8 @@ struct GroupConversation: View {
 
     private var options: some View {
         Menu {
-            Button("Threads, work and settings") { page = .group(project,id) }
+            Button("Threads and settings") { settings = true }.accessibilityIdentifier("group-settings")
+            Button("Open on web") { page = .group(project,id) }
             Toggle("Follow new messages",isOn:$follow)
             if let seq = feed.messages.last?.number("seq"), seq > feed.read {
                 Button("Mark as read") {
@@ -165,7 +170,7 @@ struct GroupConversation: View {
                     }.disabled(busy)
                 }
                 if !item.object("thread").id.isEmpty {
-                    Button("View thread") { page = .group(project,item.object("thread").id) }
+                    Button("View thread") { thread = item.object("thread").id }
                 }
             }
         }
@@ -175,6 +180,11 @@ struct GroupConversation: View {
         Menu {
             if can.flag("post") {
                 Button("Reply") { reply = item; key = UUID() }
+            }
+            if can.flag("post") && room.text("kind") != "thread" && item.object("thread").id.isEmpty {
+                Button("Start thread") {
+                    perform { thread = try await RoomChange.thread(item).change(for:room).send(using:workspace.api).object("room").id }
+                }
             }
             if can.flag("pin") { Button(item.flag("pinned") ? "Unpin" : "Pin") { submit(.pin(item)) } }
             if item.text("senderKind") == "person", item.text("senderId") == account {
