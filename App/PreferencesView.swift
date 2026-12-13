@@ -31,6 +31,11 @@ struct PreferencesView: View {
                 LabeledContent("Time zone", value: timeZone)
                 Button("Use this device’s time zone") { timeZone = TimeZone.current.identifier }
             }
+            Section("Activity") {
+                Toggle("Show in-app chat alerts",isOn:Binding(get:{workspace.liveAlerts},set:{workspace.configureAlerts($0)}))
+                Text("Show a banner while connected when another chat finishes, fails or needs you. For alerts when the app is closed, use Tools → Email notifications.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("New chats") {
                 Picker("Mode",selection:$mode) {
                     Text("Chat").tag("chat")

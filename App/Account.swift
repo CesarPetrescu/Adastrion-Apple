@@ -134,11 +134,12 @@ struct AccountView: View {
     @State private var registering = false
     @State private var name = ""
     @State private var recovery = false
+    @State private var incoming: URL?
     @State private var custom = false
     var body: some View {
         Group {
             if let workspace = session.workspace {
-                ClientView(workspace: workspace) { session.logout() }
+                ClientView(workspace: workspace, incoming: $incoming) { session.logout() }
                     .id(ObjectIdentifier(workspace))
             } else if session.demo {
                 WorkspaceView().safeAreaInset(edge: .bottom) {
@@ -204,6 +205,9 @@ struct AccountView: View {
             }
         }
         .task { await session.restore() }
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "adastrion-code" { incoming = url }
+        }
         .onChange(of: session.address) { registering = false; session.message = nil; password = "" }
         .sheet(isPresented: $recovery) {
             RecoveryView(address: session.address, email: email)

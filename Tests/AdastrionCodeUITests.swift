@@ -26,6 +26,22 @@ final class AdastrionCodeUITests: XCTestCase {
         chat.name = "Connected Code workspace"
         chat.lifetime = .keepAlways
         add(chat)
+        #if os(iOS)
+        let actions = app.buttons["Chat actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout:8))
+        actions.tap()
+        let files = app.buttons["Files and transfers"]
+        XCTAssertTrue(files.waitForExistence(timeout:8))
+        files.tap()
+        let entry = app.buttons["Trail.swift"]
+        XCTAssertTrue(entry.waitForExistence(timeout:10))
+        entry.tap()
+        XCTAssertTrue(app.buttons["Prepare export"].waitForExistence(timeout:8))
+        let transfer = XCTAttachment(screenshot:app.screenshot())
+        transfer.name = "Review workspace export"
+        transfer.lifetime = .keepAlways
+        add(transfer)
+        #endif
     }
 
     @MainActor

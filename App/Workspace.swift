@@ -31,6 +31,16 @@ final class Workspace {
     var query = ""
     var hits = Set<String>()
     var connected = false
+    var liveAlerts = false
+    var notice: ChatNotice?
+    var noticeChat: String?
+    var noticeID = UUID()
+    private var alertKey: String { "alerts." + api.origin.url.absoluteString + "." + account.id }
+    func configureAlerts(_ enabled: Bool) {
+        liveAlerts = enabled
+        UserDefaults.standard.set(enabled,forKey:alertKey)
+        if !enabled { notice = nil; noticeChat = nil }
+    }
     var error: String?
     var loading = true
     var status = ""
@@ -50,6 +60,7 @@ final class Workspace {
         self.api = api
         self.account = account
         self.controller = controller
+        liveAlerts = UserDefaults.standard.bool(forKey:alertKey)
     }
 
     var current: Record? { chats.first { $0.id == selected } }
@@ -164,6 +175,7 @@ final class Workspace {
     }
 
     func remove(_ id: String) {
+        if noticeChat == id { noticeChat = nil; notice = nil }
         if selected == id { selected = nil; timeline = Transcript() }
         drafts[id] = nil
         chats.removeAll { $0.id == id }
@@ -179,6 +191,14 @@ final class Workspace {
         guard canControl(chat) && !chat.managed else { return }
         do { update(try await api.call("/api/chats/\(chat.id)", "PATCH", fields).object("chat")) }
         catch { report(error) }
+    }
+
+    func toggleArchive(_ chat: Record) async {
+        guard codeEnabled else { return }
+        do {
+            let response = try await chat.archiveChange().send(using:api)
+            update(response.object("chat"))
+        } catch { report(error) }
     }
 
     func delete(_ chat: Record) async {
@@ -228,7 +248,16 @@ final class Workspace {
         let type = frame.text("type")
         let id = frame.text("chatId")
         switch type {
-        case "chat.updated": update(frame.object("chat"))
+        case "chat.updated":
+            let incoming = frame.object("chat")
+            let previous = chats.first(where: { $0.id == incoming.id })
+            update(incoming)
+            if liveAlerts, let updated = chats.first(where: { $0.id == incoming.id }),
+               let event = ChatNotice.transition(from:previous,to:updated,selected:selected,quiet:frame.flag("quiet")) {
+                noticeChat = updated.id
+                notice = event
+                noticeID = UUID()
+            }
         case "chat.deleted": remove(id)
         case "projects.changed", "models.changed", "code.device.updated", "code.workspace.updated":
             if type == "code.device.updated", !frame.flag("online") {
@@ -431,6 +460,9 @@ private final class TestServer: URLProtocol {
         case "/api/agent-tasks": body = #"{"tasks":[]}"#
         case "/api/library": body = #"{"entries":[{"id":"doc","kind":"file","name":"Route notes.txt"}]}"#
         case "/api/project-invitations": body = #"{"invitations":[{"projectId":"invited","projectName":"Alpine routes","invitedBy":"Example"}]}"#
+        case "/api/chats/sample/handoff-files": body = #"{"entries":[{"type":"file","name":"Trail.swift","size":12}]}"#
+        case "/api/chats/sample/file-transfers": body = #"{"transfers":[]}"#
+        case "/api/file-transfer-targets": body = #"{"targets":[]}"#
         case "/api/agent-routines": body = #"{"routines":[]}"#
         default:
             if url.path.hasSuffix("/prompt") { body = #"{"ok":true}"# }

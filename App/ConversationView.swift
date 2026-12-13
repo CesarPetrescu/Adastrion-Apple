@@ -5,7 +5,9 @@ import AdastrionClient
 struct ConversationView: View {
     @Bindable var workspace: Workspace
     let chat: Record
+    @State private var chatTools = false
     @State private var advanced: ServerPage?
+    @State private var transfers = false
     @State private var inspector = false
     @State private var settings = false
     @State private var follow = true
@@ -52,6 +54,13 @@ struct ConversationView: View {
                 Text(chat.text("model"))
                 Text(chat.text("harness").uppercased())
                 if available { Button("Chat settings") { settings = true } }
+                ShareLink(item:workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id)) {
+                    Label("Share conversation link",systemImage:"square.and.arrow.up")
+                }
+                if chat.isCode || chat.text("mode") == "agent" {
+                    Button("Files and transfers",systemImage:"folder") { transfers = true }
+                }
+                Button("Chat tools and workers") { chatTools = true }
                 Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") {
                     advanced = chat.isCode ? .codeChat(chat.id) : .chat(chat.id)
                 }
@@ -59,7 +68,14 @@ struct ConversationView: View {
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
         }
+        .sheet(isPresented:$chatTools) { ChatToolsView(workspace:workspace,chat:chat) }
         .sheet(item:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(isPresented:$transfers) {
+            NavigationStack { TransfersView(workspace:workspace,chat:chat) }
+                #if os(macOS)
+                .frame(minWidth:540,minHeight:520)
+                #endif
+        }
         .sheet(isPresented:$inspector) {
             NavigationStack { FileInspector(workspace:workspace,chat:chat) }
                 #if os(macOS)
@@ -262,6 +278,7 @@ private struct PostView: View {
                 }
                 if !post.text.isEmpty {
                     FormattedText(text:post.text).foregroundStyle(post.failed ? Color.red : Color.primary)
+                    ShareLink(item:post.text) { Label("Share",systemImage:"square.and.arrow.up").font(.caption) }
                 }
             }
         }

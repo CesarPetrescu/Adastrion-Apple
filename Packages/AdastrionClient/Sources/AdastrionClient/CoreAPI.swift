@@ -213,6 +213,22 @@ public final class CoreAPI {
         return entry
     }
 
+    public func workspaceUpload(_ file: DraftFile, chat: String, path: String) async throws {
+        guard UUID(uuidString:chat) != nil else { throw CoreError("Select an available workspace.") }
+        let reply = try await multipart(file,path:"/api/chats/\(chat)/files/upload",query:["path":path])
+        guard reply.records("files").first?.number("size") == file.data.count else { throw CoreError("Upload not confirmed.") }
+    }
+
+    public func exportTransfer(_ item: Record, chat: String) async throws -> Data {
+        guard UUID(uuidString:item.id) != nil, item.text("state") == "completed", item.text("sourceChatId") == chat,
+              item.text("destinationChatId").isEmpty, let size = item.number("size"), size >= 0, size <= 32*1024*1024 else {
+            throw CoreError("Choose a completed export up to 32 MB.")
+        }
+        let data = try await perform(request("/api/file-transfers/\(item.id)/download")).0
+        guard data.count == size else { throw CoreError("File size does not match the snapshot.") }
+        return data
+    }
+
     public func download(_ entry: Record, from place: LibraryLocation) async throws -> Data {
         guard UUID(uuidString:entry.id) != nil, entry.text("kind") == "file",
               let size = entry.number("size"), size >= 0, size <= 32 * 1024 * 1024,

@@ -3,9 +3,10 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library, team, tools
+    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library, team, tools, link(String)
     var id: String {
         switch self {
+        case .link: "link"
         case .tools: "tools"
         case .team: "team"
         case .library: "library"
@@ -22,6 +23,7 @@ private enum Sheet: Identifiable {
 
 struct ClientView: View {
     @Bindable var workspace: Workspace
+    @Binding var incoming: URL?
     let logout: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var column = NavigationSplitViewColumn.sidebar
@@ -46,6 +48,7 @@ struct ClientView: View {
             case "Running": return chat.text("status") == "running"
             case "Needs you": return chat.text("status") == "needs_input"
             case "Unread": return chat.flag("unread")
+            case "Failed": return chat.text("status") == "error"
             default: return true
             }
         }.sorted { a, b in
@@ -64,6 +67,7 @@ struct ClientView: View {
                         Menu {
                             Text(workspace.account.text("email"))
                             Text(workspace.api.origin.url.absoluteString)
+                            Button("Open link", systemImage:"link") { sheet = .link("") }
                             Button("Account settings", systemImage: "gearshape") { sheet = .preferences }
                             Button("Refresh", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
                             Button("New project", systemImage: "folder.badge.plus") { sheet = .newProject }
@@ -84,15 +88,24 @@ struct ClientView: View {
                     description: Text("Continue a conversation or start one from the sidebar."))
             }
         }
+        .safeAreaInset(edge:.top) { noticeBar }
+        .task(id:workspace.noticeID) {
+            guard workspace.notice != nil else { return }
+            try? await Task.sleep(for:.seconds(8))
+            if !Task.isCancelled { workspace.notice = nil }
+        }
         .task(id: phase) { if phase == .active { await workspace.refresh() } }
         .task(id: [workspace.selected ?? "",workspace.watchedDevice ?? "",phase == .active ? "on" : "off"]) {
             if phase == .active { await workspace.follow(workspace.selected, watching: workspace.watchedDevice) }
         }
+        .onChange(of:incoming,initial:true) { showLinkIfReady() }
+        .onChange(of:sheet?.id) { showLinkIfReady() }
         .task(id: workspace.query) { await workspace.search() }
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
                 case .team: TeamView(workspace:workspace,finish:finish)
+                case .link(let address): LinkView(workspace:workspace,finish:finish,address:address)
                 case .tools: ToolsView(workspace:workspace)
                 case .library: LibraryView(workspace:workspace,place:LibraryLocation(),title:"My files")
                 case .projects: ProjectsView(workspace: workspace)
@@ -129,6 +142,29 @@ struct ClientView: View {
         .alert("Adastrion",isPresented:Binding(get:{workspace.error != nil}, set:{ if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }
         } message: { Text(workspace.error ?? "") }
+    }
+
+    @ViewBuilder private var noticeBar: some View {
+        if let message = workspace.notice, let id = workspace.noticeChat,
+           let chat = workspace.chats.first(where: { $0.id == id }) {
+            HStack {
+                Button {
+                    workspace.notice = nil
+                    finish(chat)
+                } label: { Label(message.rawValue,systemImage:"bell") }
+                Spacer()
+                Button("Dismiss",systemImage:"xmark") { workspace.notice = nil }.labelStyle(.iconOnly)
+            }.font(.callout).padding().background(.bar)
+        }
+    }
+
+    private func showLinkIfReady() {
+        guard sheet == nil, let url = incoming else { return }
+        incoming = nil
+        do {
+            _ = try ChatLink(url.absoluteString,origin:workspace.api.origin)
+            sheet = .link(url.absoluteString)
+        } catch { workspace.report(error) }
     }
 
     private func finish(_ row: Record?) {
@@ -190,7 +226,7 @@ struct ClientView: View {
             }
             Section {
                 Picker("Show",selection:$workspace.filter) {
-                    ForEach(["All","Running","Needs you","Unread","Code","Archived"],id:\.self) { Text($0).tag($0) }
+                    ForEach(["All","Running","Needs you","Unread","Failed","Code","Archived"],id:\.self) { Text($0).tag($0) }
                 }.pickerStyle(.menu)
                 if let id = deviceFilter, let device = workspace.devices.first(where: { $0.id == id }) {
                     Button("Clear filter · \(device.text("name"))") { deviceFilter = nil }
@@ -218,6 +254,9 @@ struct ClientView: View {
                         if !row.managed && workspace.canControl(row) {
                             Button(row.flag("pinned") ? "Unpin" : "Pin") { Task { await workspace.modify(row, fields:["pinned":!row.flag("pinned")]) } }
                             Button("Chat settings") { sheet = .modify(row) }
+                        }
+                        if row.isCode && !row.managed && workspace.codeEnabled {
+                            Button(row.archived ? "Unarchive" : "Archive") { Task { await workspace.toggleArchive(row) } }
                         }
                         if !row.isCode && !row.managed { Button("Delete",role:.destructive) { deletion = row } }
                     }
@@ -247,6 +286,7 @@ struct ChatForm: View {
     @State private var model = ""
     @State private var thinking = ""
     @State private var memory = true
+    @State private var ultra = false
     @State private var project = ""
     @State private var saving = false
     @State private var failure: String?
@@ -285,6 +325,12 @@ struct ChatForm: View {
                     Text("Default").tag("")
                     ForEach(selectedModel?.strings("thinkingLevels") ?? [],id:\.self) { Text($0.capitalized).tag($0) }
                 }
+                if chat?.flag("ultraAvailable") ?? (workspace.account.fields["defaultUltra"] != nil) {
+                    Toggle("Ultra helpers",isOn:$ultra)
+                    if ultra && chat?.flag("ultraNeedsUpdate") == true {
+                        Text("Update this computer’s companion to start helpers.").font(.caption)
+                    }
+                }
                 if chat?.isCode != true { Toggle("Use memory",isOn:$memory) }
             }
         }
@@ -304,6 +350,7 @@ struct ChatForm: View {
         }
         .onAppear {
             project = projectID ?? ""
+            ultra = chat?.flag("ultra") ?? workspace.account.flag("defaultUltra")
             if chat == nil {
                 mode = workspace.account.text("defaultMode","chat")
                 engine = workspace.account.text("defaultHarness","pi")
@@ -333,6 +380,9 @@ struct ChatForm: View {
                         }
                         if name != chat.text("title") { fields["title"] = name }
                     } else { fields = ["mode":mode, "harness":engine] }
+                    if let chat {
+                        if chat.flag("ultraAvailable") && ultra != chat.flag("ultra") { fields["ultra"] = ultra }
+                    } else if workspace.account.fields["defaultUltra"] != nil { fields["ultra"] = ultra }
                     if project != (chat?.text("projectId") ?? "") {
                         fields["projectId"] = project.isEmpty ? NSNull() : project as Any
                     }

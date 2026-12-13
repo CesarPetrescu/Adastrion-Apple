@@ -22,6 +22,10 @@ private final class FixtureTransport: URLProtocol {
             body = #"{"user":{"id":"first"},"logoutReceipt":"receipt"}"#
         case ("GET", "/api/auth/me") where cookie == "ac_session=first-session":
             body = #"{"user":{"id":"first"}}"#
+        case ("POST","/api/chats/3f726ff1-512f-44da-a76c-21715d68d1d2/files/upload") where address.query == "path=inputs":
+            body = #"{"files":[{"size":5,"path":"inputs/notes.md"}]}"#
+        case ("GET","/api/file-transfers/f98c2def-ee18-4231-8c93-22d07f95fd30/download"):
+            body = "Hello"
         case ("POST", "/api/chats/one/uploads") where cookie == "ac_session=first-session":
             guard request.value(forHTTPHeaderField:"Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true else {
                 client?.urlProtocol(self, didFailWithError:CoreError("Missing boundary"))
@@ -44,6 +48,23 @@ final class CoreAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureTransport.self]
         return CoreAPI(origin:try Origin("https://example.invalid"),cookie:cookie,configuration:configuration)
+    }
+
+    func testWorkspaceUploadAndBoundedExport() async throws {
+        let client = try api("first-session")
+        let chat = "3f726ff1-512f-44da-a76c-21715d68d1d2"
+        let doc = DraftFile(name:"notes.md",data:Data("Hello".utf8),image:false)
+        try await client.workspaceUpload(doc,chat:chat,path:"inputs")
+        let transfer = Record(["sourceChatId":chat,"state":"completed","size":5,"id":"f98c2def-ee18-4231-8c93-22d07f95fd30"])
+        let data = try await client.exportTransfer(transfer,chat:chat)
+        XCTAssertEqual(data,doc.data)
+        for invalid in [transfer.merging(["size":6]),transfer.merging(["state":"cancelled"]),
+                        transfer.merging(["destinationChatId":UUID().uuidString])] {
+            do {
+                _ = try await client.exportTransfer(invalid,chat:chat)
+                XCTFail("Invalid export was accepted")
+            } catch is CoreError {}
+        }
     }
 
     func testRegistrationReceivesNewSession() async throws {

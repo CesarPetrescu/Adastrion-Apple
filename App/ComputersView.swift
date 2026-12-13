@@ -78,6 +78,7 @@ private struct StartCodeView: View {
     @State private var model = ""
     @State private var objective = ""
     @State private var worktree = false
+    @State private var ultra: Bool?
     @State private var key = UUID()
     @State private var sending = false
     @State private var failure: String?
@@ -91,6 +92,11 @@ private struct StartCodeView: View {
                 Picker("Model",selection:$model) {
                     Text("Default").tag("")
                     ForEach(workspace.codeModels) { Text($0.text("label",$0.id)).tag($0.id) }
+                }
+                if workspace.account.fields["defaultUltra"] != nil {
+                    Toggle("Ultra helpers",isOn:Binding(get:{ultra ?? workspace.account.flag("defaultUltra")},set:{
+                        ultra = $0; key = UUID()
+                    }))
                 }
                 TextField("First task (optional)",text:$objective,axis:.vertical).lineLimit(2...8)
             }
@@ -111,6 +117,7 @@ private struct StartCodeView: View {
         var request: [String:Any] = ["requestId":key.uuidString, "deviceId":deviceID,
             "workspaceId":folder.id, "mode":worktree ? "worktree":"direct", "client":workspace.controller.fields]
         if !model.isEmpty { request["model"] = model }
+        if let ultra { request["ultra"] = ultra }
         if !objective.isEmpty { request["objective"] = objective }
         sending = true
         defer { sending = false }

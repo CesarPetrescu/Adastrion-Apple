@@ -12,6 +12,7 @@ case "$1" in
         app="$products/Release-iphoneos/AdastrionCode.app"
         test -x "$app/AdastrionCode"
         test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+        test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Info.plist")" = adastrion-code
         test -n "$(plutil -extract NSCameraUsageDescription raw "$app/Info.plist")"
         stage="$(mktemp -d)"
         trap 'rm -rf "$stage"' EXIT
@@ -25,6 +26,7 @@ case "$1" in
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- ARCHS="arm64 x86_64" -quiet build
         app="$products/Release/AdastrionCode.app"
         test -x "$app/Contents/MacOS/AdastrionCode"
+        test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist")" = adastrion-code
         lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
         codesign --verify --deep --strict "$app"
         codesign -d --entitlements - --xml "$app" > build/entitlements.plist

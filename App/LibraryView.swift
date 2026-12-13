@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AdastrionClient
 
-private struct ExportedFile: FileDocument {
+struct ExportedFile: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     let bytes: Data
     init(_ bytes: Data) { self.bytes = bytes }
@@ -163,15 +163,7 @@ struct LibraryView: View {
 
     private func upload(_ url: URL) {
         execute {
-            let file = try await Task.detached {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let attrs = try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
-                guard attrs.isRegularFile == true, let size = attrs.fileSize, size <= 32*1024*1024 else {
-                    throw CoreError("Select one file up to 32 MB.")
-                }
-                return try DraftFile(name:url.lastPathComponent,data:Data(contentsOf:url),image:false)
-            }.value
+            let file = try await DraftFile.importOriginal(url)
             _ = try await workspace.api.upload(file,toLibrary:place)
             await load()
         }
@@ -184,5 +176,19 @@ struct LibraryView: View {
             export = ExportedFile(data)
             exporting = true
         }
+    }
+}
+
+extension DraftFile {
+    static func importOriginal(_ url: URL) async throws -> DraftFile {
+        try await Task.detached {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let attrs = try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+                guard attrs.isRegularFile == true, let size = attrs.fileSize, size <= 32*1024*1024 else {
+                    throw CoreError("Select one file up to 32 MB.")
+                }
+                return try DraftFile(name:url.lastPathComponent,data:Data(contentsOf:url),image:false)
+            }.value
     }
 }
