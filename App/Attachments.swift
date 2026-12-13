@@ -111,13 +111,8 @@ struct AttachmentButton: View {
             do {
                 let file = try await read()
                 guard workspace.chats.contains(where:{ $0.id == original.id }) else { return }
-                let files = workspace.drafts[original.id]?.files ?? []
-                if file.image {
-                    guard files.filter(\.image).count < 8,
-                          files.filter(\.image).reduce(file.data.count, { $0 + $1.data.count }) <= 22 * 1024 * 1024
-                    else { throw CoreError("Send fewer photos at once.") }
-                } else if files.filter({ !$0.image }).count >= 10 { throw CoreError("Send up to ten documents at once.") }
-                workspace.edit(original) { $0.files.append(file) }
+                // Through the queue: a message sent meanwhile keeps its key, and the file waits for the next one.
+                try workspace.attach(file, to:original)
             } catch { workspace.report(error) }
         }
     }

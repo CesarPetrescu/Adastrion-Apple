@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// The package's AppWorkspaceTests compile this file on Linux: keep it to Foundation and AdastrionClient.
 import AdastrionClient
 import Foundation
 import Observation
@@ -12,6 +13,8 @@ final class Workspace {
     var account: Record
     let controller: Controller
     var onExpiry: () -> Void = {}
+    /// False once this sign-in has ended (`Account.generation` moved on). Checked right before every upload and prompt POST.
+    var signedIn: () -> Bool = { true }
     var chats: [Record] = []
     var projects: [Record] = []
     var models: [Record] = []
@@ -97,6 +100,12 @@ final class Workspace {
     private var frameCount = 0
     private var historyTask: Task<Void, Never>?
     private var indexTask: Task<Void, Never>?
+    private var retries: [String: Task<Void, Never>] = [:]
+    /// The latest membership check of each chat a list read left out. A newer list or record supersedes it.
+    private var checks: [String: UUID] = [:]
+    /// The chat whose Files and transfers sheet is open. Shares and alerts wait to navigate until it closes,
+    /// so its text editor is not torn down.
+    var transfersOpen: String?
 
     init(api: CoreAPI, account: Record, controller: Controller) {
         self.api = api
@@ -127,14 +136,24 @@ final class Workspace {
         storeDrafts = nil
     }
 
-    func close() {
+    /// Ends this sign-in at once: no retry, pending send or loaded chat outlives it.
+    /// The API stays open for the sign-out request; `close()` ends that too.
+    func retire() {
         detachDrafts()
         historyTask?.cancel()
         indexTask?.cancel()
-        api.close()
+        retries.values.forEach { $0.cancel() }
+        retries.removeAll()
+        outbox = Outbox()
+        connected = false
         drafts.removeAll()
         chats.removeAll()
         timeline = Transcript()
+    }
+
+    func close() {
+        retire()
+        api.close()
     }
 
     #if DEBUG
@@ -180,7 +199,12 @@ final class Workspace {
             // A list read can predate a chat opened meanwhile: only Core's answer for that chat removes it and its draft.
             let unlisted = chats.filter { chat in (chat.id == selected || drafts[chat.id] != nil) && !listed.contains { $0.id == chat.id } }
             chats = listed + unlisted
-            for chat in unlisted { Task { await confirm(chat.id) } }
+            checks.removeAll()
+            for chat in unlisted {
+                let check = UUID()
+                checks[chat.id] = check
+                Task { await confirm(chat.id, check) }
+            }
             let gate = try await api.call("/api/code/status")
             guard request == reloadID else { return }
             codeEnabled = gate.flag("enabled")
@@ -194,6 +218,7 @@ final class Workspace {
                 devices = computers.records("devices")
                 folders = directories.records("workspaces")
                 codeModels = choices.records("models")
+                resumeCode()
             } else {
                 devices = []; folders = []; codeModels = []
             }
@@ -206,12 +231,17 @@ final class Workspace {
         }
     }
 
-    /// Drops a chat and its draft only once Core says it is gone or no longer shared.
-    private func confirm(_ id: String) async {
+    /// Drops a chat and its draft only once Core says it is gone or no longer shared, and only while
+    /// no newer list or record has shown it since this check began.
+    private func confirm(_ id: String, _ check: UUID) async {
         do {
             let chat = try await api.call("/api/chats/\(id)", query: ["limit":"1"]).object("chat")
+            guard checks[id] == check else { return }
             if chats.contains(where: { $0.id == id }) { update(chat) }
-        } catch { if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) } }
+        } catch {
+            guard checks[id] == check, let e = error as? CoreError, [403,404].contains(e.status) else { return }
+            remove(id)
+        }
     }
 
     func search() async {
@@ -227,6 +257,7 @@ final class Workspace {
 
     func update(_ chat: Record) {
         guard !chat.id.isEmpty else { return }
+        checks[chat.id] = nil
         if let index = chats.firstIndex(where: { $0.id == chat.id }) {
             if let old = chats[index].execution.number("controllerRevision"),
                let next = chat.execution.number("controllerRevision"), next < old { return }
@@ -237,6 +268,7 @@ final class Workspace {
     func remove(_ id: String) {
         if noticeChat == id { noticeChat = nil; notice = nil }
         if selected == id { selected = nil; timeline = Transcript() }
+        if transfersOpen == id { transfersOpen = nil }
         drafts[id] = nil
         outbox.forget(id)
         flushDrafts()
@@ -333,6 +365,7 @@ final class Workspace {
                 let keys = ["controller","controllerRevision","connection","stopUnconfirmed","queue"]
                 let next = chat.execution.merging(frame.fields.filter { keys.contains($0.key) })
                 update(chat.merging(["execution":next.fields]))
+                resumeCode()
             }
         case "error", "toast":
             if type == "error" || frame.text("level") == "error" { error = frame.text("message", "The server rejected this action.") }
@@ -451,6 +484,13 @@ final class Workspace {
             pending: sending.contains(chat.id), revision: chat.execution.number("controllerRevision"))
     }
 
+    /// A finished picker import joins whichever draft takes new content now, within that draft's limits.
+    func attach(_ file: DraftFile, to chat: Record) throws {
+        let receiving = drafts[chat.id]?.receiving(pending: sending.contains(chat.id)) ?? []
+        try PromptDraft.limit(receiving + [file])
+        queueDraft(chat, text: "", files: [file])
+    }
+
     func send(_ chat: Record) async {
         let id = chat.id
         guard var draft = drafts[id], !draft.empty, !sending.contains(id), canControl(chat) else { return }
@@ -470,6 +510,7 @@ final class Workspace {
             }
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
                 guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
+                guard signedIn() else { return }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
                 if drafts[id]?.key == key { drafts[id]?.files[i].uploadedName = draft.files[i].uploadedName }
             }
@@ -480,6 +521,7 @@ final class Workspace {
             let body = try outbox.body(id, key: key) {
                 try draft.body(for: latest, controller: controller, device: device(latest), running: running)
             }
+            guard signedIn() else { return }
             drafts[id]?.posting(body)
             flushDrafts()
             posted = true
@@ -494,12 +536,14 @@ final class Workspace {
             if selected == id { status = ""; reconcile(id) }
         } catch {
             if posted, outbox.settle(id, key: key, error: error) {
+                if drafts[id]?.key == key { drafts[id]?.lost() }
                 if selected == id { status = "Connection lost while sending. It will be retried once you are back online." }
                 // A healthy socket has no reason to reconnect, so retry a few times without one.
                 if let delay = outbox.backoff(id, key: key) {
-                    Task { [weak self] in
+                    retries[id]?.cancel()
+                    retries[id] = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(delay))
-                        guard let self, connected, outbox.pending[id] == key, drafts[id]?.key == key,
+                        guard !Task.isCancelled, let self, connected, outbox.pending[id] == key, drafts[id]?.key == key,
                               let chat = chats.first(where: { $0.id == id }) else { return }
                         await send(chat)
                     }
@@ -516,6 +560,13 @@ final class Workspace {
     func resend() async {
         for (id, key) in outbox.pending where drafts[id]?.key == key {
             if let chat = chats.first(where: { $0.id == id }) { await send(chat) }
+        }
+    }
+
+    /// A Code retry waits for its computer: send it as soon as the session can take it again.
+    private func resumeCode() {
+        for (id, key) in outbox.pending where drafts[id]?.key == key && !sending.contains(id) {
+            if let chat = chats.first(where: { $0.id == id }), chat.isCode, canControl(chat) { Task { await send(chat) } }
         }
     }
 

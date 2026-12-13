@@ -67,6 +67,9 @@ enum Vault {
 
 @MainActor @Observable
 final class Account {
+    /// Bumped by every sign-in and sign-out. Work begun for one session (a timed prompt retry, a share
+    /// being staged) compares it before publishing anything, so nothing lands after that session ended.
+    private(set) static var generation = 0
     var workspace: Workspace?
     var demo = false
     var loading = true
@@ -152,6 +155,9 @@ final class Account {
         let platform = "macos"
         #endif
         let active = Workspace(api: client, account: user, controller: Controller(kind:platform, id:credentials.client))
+        Self.generation += 1
+        let session = Self.generation
+        active.signedIn = { Account.generation == session }
         active.onExpiry = { [weak self, weak active] in
             guard let self, let active, self.workspace === active else { return }
             self.logout(expired: true)
@@ -165,7 +171,8 @@ final class Account {
         guard let old = workspace else { return }
         let logoutReceipt = receipt
         receipt = ""
-        old.detachDrafts()
+        Self.generation += 1
+        old.retire()
         workspace = nil
         Handoff.signOut()
         Vault.clear()
@@ -174,7 +181,7 @@ final class Account {
             message = "Your session expired. Sign in again."
         } else {
             Task {
-                defer { old.close() }
+                defer { old.api.close() }
                 do {
                     let body: [String:Any] = logoutReceipt.isEmpty ? [:] : ["logoutReceipt":logoutReceipt]
                     _ = try await old.api.call("/api/auth/logout", "POST", body)

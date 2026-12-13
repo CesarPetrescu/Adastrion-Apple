@@ -41,8 +41,16 @@ public struct PromptDraft {
     /// the posted body: it becomes the next draft once Core accepts this one.
     public private(set) var heldText = ""
     public private(set) var heldFiles: [DraftFile] = []
+    /// The key of a post whose answer was lost, so Core may already have it. Core refuses some retries
+    /// (a missing upload, lost app control) before it looks up the key, so a refusal can't settle it:
+    /// that post stays as it was and new content stays held until a send is confirmed or the composer is cleared.
+    public private(set) var unresolved: String?
     public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     public var holding: Bool { !heldText.isEmpty || !heldFiles.isEmpty }
+    /// New content waits apart while a post is pending, unconfirmed or unresolved.
+    public func holds(pending: Bool) -> Bool { pending || attempt != nil || unresolved != nil }
+    /// The files that content arriving now joins.
+    public func receiving(pending: Bool) -> [DraftFile] { holds(pending: pending) ? heldFiles : files }
     public init() {}
 
     /// Text controls can submit the same value again when their focus or enabled state changes.
@@ -52,12 +60,14 @@ public struct PromptDraft {
         edit(revision: revision) { $0.text = value }
     }
 
-    /// A changed draft is a new message: new key, no attempt, and held content joins it.
+    /// A changed draft is a new message: new key, no attempt, and held content joins it unless an
+    /// earlier post is unresolved. Clearing the composer ends that wait.
     public mutating func edit(revision: Int?, _ change: (inout PromptDraft) -> Void = { _ in }) {
         if empty { self.revision = revision }
         key = UUID().uuidString
         change(&self)
         attempt = nil
+        if empty { unresolved = nil }
         release()
     }
 
@@ -69,7 +79,7 @@ public struct PromptDraft {
     /// Adds shared or generated content. While this draft is being delivered (`pending`, or posted
     /// and unconfirmed) it is held instead, so the posted body and its key stay as they were.
     public mutating func add(_ value: String, files: [DraftFile] = [], replace: Bool = false, pending: Bool, revision: Int?) {
-        if pending || attempt != nil {
+        if holds(pending: pending) {
             heldText = replace ? value : Self.join(heldText, value)
             heldFiles += files
         } else {
@@ -80,15 +90,20 @@ public struct PromptDraft {
     /// Records the body about to be posted under `key`.
     public mutating func posting(_ body: [String: Any]) { attempt = body["behavior"] as? String ?? "" }
 
-    /// Core refused the attempt and saved nothing: the draft is open again, with held content added.
+    /// The answer to the post under `key` was lost.
+    public mutating func lost() { if attempt != nil { unresolved = key } }
+
+    /// Core refused this post. If an earlier post of the same key may have arrived, nothing changes.
+    /// Otherwise Core saved nothing: the draft is open again, with held content added.
     public mutating func refused() {
+        guard unresolved != key else { return }
         attempt = nil
         release()
     }
 
-    /// Held content joins the draft once nothing is pending.
+    /// Held content joins the draft once nothing is pending or unresolved.
     public mutating func release() {
-        guard attempt == nil, holding else { return }
+        guard attempt == nil, unresolved == nil, holding else { return }
         text = Self.join(text, heldText)
         files += heldFiles
         heldText = ""
@@ -101,6 +116,15 @@ public struct PromptDraft {
         var draft = PromptDraft()
         draft.add(heldText, files: heldFiles, pending: false, revision: revision)
         return draft
+    }
+
+    /// What one message can carry: 8 photos up to 22 MB in total and 10 documents.
+    public static func limit(_ files: [DraftFile]) throws {
+        let photos = files.filter(\.image)
+        guard photos.count <= 8, files.count - photos.count <= 10,
+              photos.reduce(0, { $0 + $1.data.count }) <= 22 * 1024 * 1024 else {
+            throw CoreError("Send fewer attachments in this message.")
+        }
     }
 
     private static func join(_ a: String, _ b: String) -> String { [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n") }
@@ -123,12 +147,9 @@ public struct PromptDraft {
             body["client"] = controller.fields
             body["expectedControllerRevision"] = revision
         }
+        try Self.limit(files)
         let photos = files.filter(\.image)
         let docs = files.filter { !$0.image }
-        guard photos.count <= 8, docs.count <= 10,
-              photos.reduce(0, { $0 + $1.data.count }) <= 22 * 1024 * 1024 else {
-            throw CoreError("Send fewer attachments in this message.")
-        }
         if !photos.isEmpty {
             body["images"] = photos.map { ["data": $0.data.base64EncodedString(), "mimeType": "image/jpeg"] }
         }
@@ -153,6 +174,7 @@ public struct DraftSnapshot: Codable, Sendable {
         let followUp: Bool
         var attempt: String?
         var held: String?
+        var unresolved: String?
     }
     private let origin: String
     private let user: String
@@ -166,7 +188,8 @@ public struct DraftSnapshot: Codable, Sendable {
         entries = drafts.compactMapValues { draft in
             guard !draft.empty, draft.files.isEmpty else { return nil }
             return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp,
-                         attempt:draft.attempt,held:draft.heldText.isEmpty ? nil : draft.heldText)
+                         attempt:draft.attempt,held:draft.heldText.isEmpty ? nil : draft.heldText,
+                         unresolved:draft.unresolved)
         }
     }
 
@@ -189,5 +212,7 @@ private extension PromptDraft {
         followUp = saved.followUp
         attempt = saved.attempt
         heldText = saved.held ?? ""
+        // An attempt saved before its post has no known answer.
+        unresolved = saved.unresolved ?? (saved.attempt == nil ? nil : saved.key)
     }
 }
