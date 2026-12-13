@@ -9,7 +9,7 @@ struct GroupsView: View {
     @State private var title = ""
     @State private var topic = ""
     @State private var key = UUID().uuidString
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     @State private var problem: String?
     @State private var busy = false
     @State private var archived = false

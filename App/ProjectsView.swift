@@ -74,7 +74,7 @@ struct ProjectEditor: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var confirmation: String?
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     @State private var pending: ProjectAction?
     private var owner: Bool { group.text("role") == "owner" && group.text("ownerId") == workspace.account.id }
     var body: some View {
@@ -99,28 +99,7 @@ struct ProjectEditor: View {
             }
             Section("Members") {
                 ForEach(members) { member in
-                    HStack {
-                        VStack(alignment:.leading) {
-                            Text(member.text("name",member.text("email")))
-                            Text(member.text("status") == "invited" ? "Invited" : member.text("role").capitalized)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if member.text("role") == "member" && (owner || member.id == workspace.account.id) {
-                            Menu {
-                                if owner && member.text("status") == "active" {
-                                    Button("Transfer ownership") {
-                                        pending = .transfer(member)
-                                        confirmation = "Make \(member.text("email")) the owner of \(name)? You will become a member."
-                                    }
-                                }
-                                Button(owner ? "Remove access" : "Leave project", role:.destructive) {
-                                    pending = .remove(member)
-                                    confirmation = "Remove \(member.text("email")) from \(name)?"
-                                }
-                            } label: { Label("Member actions",systemImage:"ellipsis.circle").labelStyle(.iconOnly) }
-                        }
-                    }
+                    memberRow(member)
                 }
                 if owner {
                     TextField("Account email",text:$email).autocorrectionDisabled()
@@ -154,6 +133,33 @@ struct ProjectEditor: View {
             name = group.text("name")
             instructions = group.text("instructions")
             await load()
+        }
+    }
+
+    private func memberRow(_ member: Record) -> some View {
+        let address = member.text("email")
+        let canTransfer = owner && member.text("status") == "active"
+        return HStack {
+            VStack(alignment:.leading) {
+                Text(member.text("name",address))
+                Text(member.text("status") == "invited" ? "Invited" : member.text("role").capitalized)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if member.text("role") == "member" && (owner || member.id == workspace.account.id) {
+                Menu {
+                    if canTransfer {
+                        Button("Transfer ownership") {
+                            pending = .transfer(member)
+                            confirmation = "Make \(address) the owner of \(name)? You will become a member."
+                        }
+                    }
+                    Button(owner ? "Remove access" : "Leave project", role:.destructive) {
+                        pending = .remove(member)
+                        confirmation = "Remove \(address) from \(name)?"
+                    }
+                } label: { Label("Member actions",systemImage:"ellipsis.circle").labelStyle(.iconOnly) }
+            }
         }
     }
 

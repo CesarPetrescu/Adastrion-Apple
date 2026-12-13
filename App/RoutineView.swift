@@ -13,7 +13,7 @@ struct RoutineView: View {
     @State private var date = Date().addingTimeInterval(3600)
     @State private var busy = false
     @State private var problem: String?
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     @State private var pending: Change?
     @State private var confirm = false
     @State private var details = ""

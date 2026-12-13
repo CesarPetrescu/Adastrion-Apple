@@ -2,7 +2,7 @@
 import XCTest
 @testable import AdastrionClient
 
-final class WebPageTests: XCTestCase {
+final class ServerPageTests: XCTestCase {
     let site = try! Origin("https://team.example.invalid:9443")
     func testSessionIsolationAndExternalNavigation() throws {
         let session = CoreAPI(origin:site,cookie:"fixture-session")
@@ -16,13 +16,13 @@ final class WebPageTests: XCTestCase {
         }
     }
     func testRoleChecksAndDestinationPaths() throws {
-        XCTAssertThrowsError(try WebPage.admin.url(on:site,admin:false))
-        XCTAssertThrowsError(try WebPage.chat("../admin").url(on:site,admin:true))
+        XCTAssertThrowsError(try ServerPage.admin.url(on:site,admin:false))
+        XCTAssertThrowsError(try ServerPage.chat("../admin").url(on:site,admin:true))
         let id = UUID().uuidString
-        XCTAssertEqual(try WebPage.task(id).url(on:site,admin:false).path, "/agents/tasks/" + id)
-        XCTAssertEqual(try WebPage.profile(id).url(on:site,admin:false).path, "/team/@" + id + "/about")
-        XCTAssertEqual(try WebPage.settings(.mcps).url(on:site,admin:false).query, "tab=mcps")
-        for page in [WebPage.inbox,.skills,.research,.schedules,.agent(id),.code,.chat(id),.project(id),.board(id),.continuous(id),.coordinator(id),.codeChat(id),.group(id,id),.admin] {
+        XCTAssertEqual(try ServerPage.task(id).url(on:site,admin:false).path, "/agents/tasks/" + id)
+        XCTAssertEqual(try ServerPage.profile(id).url(on:site,admin:false).path, "/team/@" + id + "/about")
+        XCTAssertEqual(try ServerPage.settings(.mcps).url(on:site,admin:false).query, "tab=mcps")
+        for page in [ServerPage.inbox,.skills,.research,.schedules,.agent(id),.code,.chat(id),.project(id),.board(id),.continuous(id),.coordinator(id),.codeChat(id),.group(id,id),.admin] {
             XCTAssertTrue(site.contains(try page.url(on:site,admin:true)))
         }
     }

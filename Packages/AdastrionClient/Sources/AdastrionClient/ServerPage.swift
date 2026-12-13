@@ -2,7 +2,7 @@
 import Foundation
 
 /// Complex editors and approval prompts use the signed-in server's own UI.
-public enum WebPage: Hashable, Identifiable {
+public enum ServerPage: Hashable, Identifiable {
     case coworker, manage, skills, inbox, attention, updates, admin, research, schedules, projects, files, code, permissions
     case agent(String), profile(String), access(String), task(String), chat(String), codeChat(String)
     case project(String), board(String), continuous(String), coordinator(String), group(String,String)

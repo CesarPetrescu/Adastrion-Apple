@@ -23,7 +23,7 @@ private final class PageSession: NSObject, ObservableObject, WKNavigationDelegat
         web.allowsBackForwardNavigationGestures = true
     }
 
-    func open(_ page: WebPage, in workspace: Workspace) async {
+    func open(_ page: ServerPage, in workspace: Workspace) async {
         problem = nil
         loading = true
         do {
@@ -91,7 +91,7 @@ private struct PageContent: NSViewRepresentable {
 
 struct WebPanel: View {
     let workspace: Workspace
-    let page: WebPage
+    let page: ServerPage
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session = PageSession()
 
@@ -128,7 +128,7 @@ struct WebPanel: View {
 struct ToolsView: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     var body: some View {
         List {
             Section("Work") {
@@ -142,7 +142,7 @@ struct ToolsView: View {
                 }
             }
             Section("Settings and connections") {
-                ForEach(WebPage.Preference.allCases,id:\.self) { option in
+                ForEach(ServerPage.Preference.allCases,id:\.self) { option in
                     link(option.title,"gearshape",.settings(option))
                 }
             }
@@ -154,7 +154,7 @@ struct ToolsView: View {
         .toolbar { Button("Done") { dismiss() } }
         .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
     }
-    private func link(_ title: String, _ symbol: String, _ destination: WebPage) -> some View {
+    private func link(_ title: String, _ symbol: String, _ destination: ServerPage) -> some View {
         Button { page = destination } label: {
             HStack {
                 Label(title,systemImage:symbol)

@@ -11,7 +11,7 @@ struct TeamView: View {
     @State private var gate: Record?
     @State private var loading = true
     @State private var problem: String?
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     @State private var panel = 0
 
     var body: some View {
@@ -124,7 +124,7 @@ private struct AgentView: View {
     let finish: (Record?) -> Void
     @State private var problem: String?
     @State private var busy = false
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     var body: some View {
         List {
             Text(agent.text("description",agent.text("role",agent.text("kind").capitalized)))
@@ -250,7 +250,7 @@ private struct TaskDetail: View {
     let workspace: Workspace
     let initial: Record
     @State private var updated: Record?
-    @State private var page: WebPage?
+    @State private var page: ServerPage?
     @State private var key = UUID().uuidString
     @State private var message = ""
     @State private var problem: String?

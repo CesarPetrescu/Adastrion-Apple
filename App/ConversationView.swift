@@ -5,7 +5,7 @@ import AdastrionClient
 struct ConversationView: View {
     @Bindable var workspace: Workspace
     let chat: Record
-    @State private var advanced: WebPage?
+    @State private var advanced: ServerPage?
     @State private var inspector = false
     @State private var settings = false
     @State private var follow = true
