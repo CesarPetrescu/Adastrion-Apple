@@ -28,7 +28,7 @@ case "$1" in
         lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
         codesign --verify --deep --strict "$app"
         codesign -d --entitlements - --xml "$app" > build/entitlements.plist
-        for entitlement in network.client files.user-selected.read-only; do
+        for entitlement in network.client files.user-selected.read-write; do
             test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.$entitlement" build/entitlements.plist)" = true
         done
         ditto -c -k --keepParent "$app" build/packages/AdastrionCode-mac-universal.zip
