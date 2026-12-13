@@ -152,14 +152,14 @@ struct ToolsView: View {
         }
         .navigationTitle("Tools")
         .toolbar { Button("Done") { dismiss() } }
-        .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(item:$page) { PageSheet(workspace:workspace,page:$0) }
     }
     private func link(_ title: String, _ symbol: String, _ destination: ServerPage) -> some View {
         Button { page = destination } label: {
             HStack {
                 Label(title,systemImage:symbol)
                 Spacer()
-                Image(systemName:"globe").font(.caption).foregroundStyle(.secondary)
+                if !TeamPage.native(destination) { Image(systemName:"globe").font(.caption).foregroundStyle(.secondary) }
             }
         }
     }

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import XCTest
+@testable import AdastrionClient
+
+final class DecisionTests: XCTestCase {
+    private let digest = String(repeating: "c", count: 64)
+    private func events(reasons: [String], projects: [[String: Any]] = []) throws -> [Record] {
+        let json = """
+        {"events":[{"seq":1,"kind":"consent","refs":[{"digest":"\(String(repeating: "b", count: 64))","package":{}}]},
+          {"seq":2,"kind":"consent","refs":[{"digest":"\(digest)","reasons":\(reasons),"package":{"objective":"Draft the plan",
+          "acceptance":["One page"],"sources":[{"title":"Notes","status":"current","excerpt":"Hello"}]}}]}]}
+        """.replacingOccurrences(of: "[\"", with: "[\"")
+        var list = try Record(data: Data(json.utf8)).records("events")
+        if !projects.isEmpty {
+            var ref = (list[1].fields["refs"] as! [[String: Any]])[0]
+            var package = ref["package"] as! [String: Any]
+            package["projectPermissions"] = projects
+            ref["package"] = package
+            list[1] = list[1].merging(["refs": [ref]])
+        }
+        return list
+    }
+
+    func testNewestPackageAndShareChoices() throws {
+        let package = try XCTUnwrap(ConsentPackage(events: try events(reasons: ["personal"])))
+        XCTAssertEqual([package.digest, package.objective, package.sources.first?.text("excerpt")], [digest, "Draft the plan", "Hello"])
+        let task = Record(["id": UUID().uuidString, "state": "waiting", "reason": "consent", "destination": "coordinator", "projectId": UUID().uuidString])
+        let allow = try Decision.allow.change(for: task, package: package, key: "k")
+        XCTAssertEqual([allow.path, allow.body?["decision"] as? String, allow.body?["digest"] as? String], ["/api/agent-tasks/\(task.id)/consent", "approve", digest])
+        XCTAssertEqual(try Decision.decline.change(for: task, package: package, key: "k").body?["decision"] as? String, "decline")
+        let always = try Decision.alwaysProject(revision: 4).change(for: task, package: package, key: "k")
+        XCTAssertEqual((always.body?["rememberPersonal"] as? [String: Any])?["confirmed"] as? Bool, true)
+        XCTAssertThrowsError(try Decision.allowProjects.change(for: task, package: package, key: "k"))
+        XCTAssertThrowsError(try Decision.allow.change(for: task.merging(["state": "running"]), package: package, key: "k"))
+    }
+
+    func testComputerTaskRemembersPendingProjects() throws {
+        let asked = UUID().uuidString
+        let package = try XCTUnwrap(ConsentPackage(events: try events(reasons: [], projects: [
+            ["projectId": asked, "name": "Launch", "policy": "ask", "revision": 2],
+            ["projectId": UUID().uuidString, "name": "Other", "policy": "allow", "revision": 1]])))
+        let task = Record(["id": UUID().uuidString, "state": "waiting", "reason": "consent", "destination": "device_code"])
+        XCTAssertFalse(Decision.alwaysProject(revision: 0).offered(for: task, package: package))
+        let remember = try Decision.allowProjects.change(for: task, package: package, key: "k").body?["rememberProjects"] as? [[String: Any]]
+        XCTAssertEqual(remember?.count, 1)
+        XCTAssertEqual(remember?.first?["projectId"] as? String, asked)
+        XCTAssertEqual(remember?.first?["expectedRevision"] as? Int, 2)
+    }
+
+    func testInboxRowsActInPlace() throws {
+        let chat = UUID().uuidString, command = UUID().uuidString
+        let row = Record(["kind": "command", "chatId": chat, "commandId": command])
+        XCTAssertEqual(try InboxAction.retry.change(for: row).body?["action"] as? String, "retry")
+        XCTAssertEqual(try InboxAction.dismiss.change(for: row).path, "/api/chats/\(chat)/commands/\(command)")
+        XCTAssertThrowsError(try InboxAction.dismiss.change(for: Record(["kind": "question"])))
+        let blocked = Record(["kind": "task", "state": "needs_input", "blockerSeq": "12"])
+        XCTAssertEqual(try InboxAction.clearBlocker.change(for: blocked).body?["seqs"] as? [String], ["12"])
+    }
+}
