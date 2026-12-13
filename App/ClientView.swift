@@ -3,9 +3,10 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject
+    case create(String?), computers, modify(Record), newProject, preferences
     var id: String {
         switch self {
+        case .preferences: "preferences"
         case .create: "create"
         case .newProject: "project"
         case .computers: "computers"
@@ -58,6 +59,7 @@ struct ClientView: View {
                         Menu {
                             Text(workspace.account.text("email"))
                             Text(workspace.api.origin.url.absoluteString)
+                            Button("Account settings", systemImage: "gearshape") { sheet = .preferences }
                             Button("Refresh", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
                             Button("New project", systemImage: "folder.badge.plus") { sheet = .newProject }
                             Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { logoutPrompt = true }
@@ -85,6 +87,7 @@ struct ClientView: View {
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
+                case .preferences: PreferencesView(workspace: workspace)
                 case .create(let projectID):
                     ChatForm(workspace: workspace, projectID: projectID, chat: nil, createProject: false, done: finish)
                 case .modify(let chat):
@@ -280,6 +283,10 @@ struct ChatForm: View {
         }
         .onAppear {
             project = projectID ?? ""
+            if chat == nil {
+                mode = workspace.account.text("defaultMode","chat")
+                engine = workspace.account.text("defaultHarness","pi")
+            }
             if let chat {
                 name = chat.text("title"); model = chat.text("model"); memory = chat.flag("memoryEnabled")
                 thinking = chat.text("thinking")

@@ -65,13 +65,19 @@ final class Account {
         }
     }
 
-    func signIn(email: String, password: String) async {
+    func signIn(email: String, password: String, registering name: String? = nil) async {
         loading = true
         message = nil
         defer { loading = false }
         do {
             let origin = try Origin(address)
-            let (response, token) = try await CoreAPI(origin: origin).login(email: email, password: password)
+            let api = CoreAPI(origin: origin)
+            let (response, token): (Record, String)
+            if let name {
+                (response, token) = try await api.register(name: name, email: email, password: password)
+            } else {
+                (response, token) = try await api.login(email: email, password: password)
+            }
             let credentials = Credentials(origin: origin.url.absoluteString, token: token, client: UUID().uuidString)
             try activate(CoreAPI(origin: origin, cookie: token), response, credentials)
             if !Vault.save(credentials) {
@@ -124,6 +130,10 @@ struct AccountView: View {
     @State private var session = Account()
     @State private var email = ""
     @State private var password = ""
+    @State private var checking = false
+    @State private var registering = false
+    @State private var name = ""
+    @State private var recovery = false
     @State private var custom = false
     var body: some View {
         Group {
@@ -145,6 +155,7 @@ struct AccountView: View {
                         Text("Sign in to your chats, projects and connected computers.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Group {
+                            if registering { TextField("Your name", text: $name) }
                             TextField("Email", text: $email)
                                 .textContentType(.username)
                                 #if os(iOS)
@@ -152,7 +163,7 @@ struct AccountView: View {
                                 #endif
                                 .autocorrectionDisabled()
                             SecureField("Password", text: $password)
-                                .textContentType(.password).onSubmit { signIn() }
+                                .textContentType(registering ? .newPassword : .password).onSubmit { signIn() }
                         }
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.large)
@@ -167,9 +178,22 @@ struct AccountView: View {
                             Text(session.address).lineLimit(1).font(.footnote.monospaced())
                         }
                         if let message = session.message { Text(message).font(.callout).foregroundStyle(.red) }
-                        Button(action: signIn) { Text("Sign in").frame(maxWidth: .infinity) }
+                        Button(action: signIn) { Text(registering ? "Create account" : "Sign in").frame(maxWidth: .infinity) }
                             .buttonStyle(.borderedProminent).controlSize(.large)
-                            .disabled(email.isEmpty || password.isEmpty)
+                            .disabled(email.isEmpty || password.isEmpty || (registering && (name.isEmpty || password.count < 10)))
+                        if registering {
+                            Text("Use at least 10 characters.").font(.caption)
+                        }
+                        Button(registering ? "Use an existing account" : "Create account") {
+                            if registering {
+                                registering = false
+                                password = ""
+                                session.message = nil
+                            } else { checkRegistration() }
+                        }.buttonStyle(.borderless).disabled(checking)
+                        if !registering {
+                            Button("Forgot password?") { recovery = true }.buttonStyle(.borderless)
+                        }
                         Button { session.demo = true } label: {
                             Text("Explore offline demo").frame(maxWidth: .infinity)
                         }
@@ -180,12 +204,93 @@ struct AccountView: View {
             }
         }
         .task { await session.restore() }
+        .onChange(of: session.address) { registering = false; session.message = nil; password = "" }
+        .sheet(isPresented: $recovery) {
+            RecoveryView(address: session.address, email: email)
+        }
+    }
+
+    private func checkRegistration() {
+        let address = session.address
+        checking = true
+        Task {
+            defer { checking = false }
+            do {
+                let status = try await CoreAPI(origin: Origin(address)).call("/api/auth/status")
+                guard address == session.address else { return }
+                if status.flag("registrationOpen") {
+                    session.message = nil
+                    password = ""
+                    registering = true
+                } else { session.message = "Registration is closed. Ask the server administrator for an account." }
+            } catch { session.message = error.localizedDescription }
+        }
     }
 
     private func signIn() {
         guard !email.isEmpty && !password.isEmpty && !session.loading else { return }
         let secret = password
         password = ""
-        Task { await session.signIn(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: secret) }
+        let identity = registering ? name.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        Task { await session.signIn(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: secret, registering: identity) }
+    }
+}
+
+private struct RecoveryView: View {
+    @Environment(\.dismiss) private var dismiss
+    let address: String
+    @State var email: String
+    @State private var link = ""
+    @State private var password = ""
+    @State private var busy = false
+    @State private var message = ""
+    @State private var finished = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text(address).font(.footnote).foregroundStyle(.secondary)
+                if !finished {
+                    Section("Send a reset email") {
+                        TextField("Email", text: $email).autocorrectionDisabled()
+                        Button("Request link") { submit(reset: false) }.disabled(email.isEmpty)
+                    }
+                    Section("Already have a reset link?") {
+                        SecureField("Paste the link from your email", text: $link)
+                        SecureField("New password (10+ characters)", text: $password).textContentType(.newPassword)
+                        Text("Resetting signs out other sessions and connected computers.").font(.caption)
+                        Button("Reset password") { submit(reset: true) }.disabled(link.isEmpty || password.count < 10)
+                    }
+                }
+                if busy { ProgressView() }
+                if !message.isEmpty { Text(message).accessibilityIdentifier("recovery-status") }
+            }
+            .formStyle(.grouped).disabled(busy)
+            .navigationTitle("Account recovery")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        #if os(macOS)
+        .frame(minWidth: 450, minHeight: 420)
+        #endif
+    }
+
+    private func submit(reset: Bool) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let origin = try Origin(address)
+                let api = CoreAPI(origin: origin)
+                let result: Record
+                if reset {
+                    let token = try origin.resetToken(from: link)
+                    result = try await api.call("/api/auth/reset-password","POST",["token":token, "password":password])
+                    link = ""; password = ""; finished = true
+                } else {
+                    result = try await api.call("/api/auth/forgot-password","POST",["email":email.trimmingCharacters(in:.whitespacesAndNewlines)])
+                }
+                message = result.text("message", "Check your email.")
+            } catch { message = error.localizedDescription }
+        }
     }
 }

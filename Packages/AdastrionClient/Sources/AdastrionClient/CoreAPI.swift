@@ -142,7 +142,15 @@ public final class CoreAPI {
     }
 
     public func login(email: String, password: String) async throws -> (Record, String) {
-        let (account, http) = try await json("POST", "/api/auth/login", ["email": email, "password": password], [:])
+        try await authenticate("login", ["email": email, "password": password])
+    }
+
+    public func register(name: String, email: String, password: String) async throws -> (Record, String) {
+        try await authenticate("register", ["email": email, "name": name, "password": password])
+    }
+
+    private func authenticate(_ action: String, _ body: [String: String]) async throws -> (Record, String) {
+        let (account, http) = try await json("POST", "/api/auth/\(action)", body, [:])
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": http.value(forHTTPHeaderField: "Set-Cookie") ?? ""], for: origin.url)
         guard let token = cookies.first(where: { $0.name == "ac_session" })?.value,
               !token.isEmpty, !account.object("user").id.isEmpty else {

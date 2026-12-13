@@ -28,6 +28,23 @@ final class AdastrionCodeUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryDoesNotSendUntilRequested() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let forgot = app.buttons["Forgot password?"]
+        XCTAssertTrue(forgot.waitForExistence(timeout: 12))
+        #if os(macOS)
+        forgot.click()
+        #else
+        forgot.tap()
+        #endif
+        let request = app.buttons["Request link"]
+        XCTAssertTrue(request.waitForExistence(timeout: 6))
+        XCTAssertFalse(request.isEnabled)
+        XCTAssertFalse(app.buttons["Reset password"].isEnabled)
+    }
+
+    @MainActor
     func testReviewAndRequestTest() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

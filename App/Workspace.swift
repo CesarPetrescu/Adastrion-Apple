@@ -9,7 +9,7 @@ import FoundationNetworking
 @MainActor @Observable
 final class Workspace {
     let api: CoreAPI
-    let account: Record
+    var account: Record
     let controller: Controller
     var onExpiry: () -> Void = {}
     var chats: [Record] = []

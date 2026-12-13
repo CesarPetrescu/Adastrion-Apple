@@ -16,7 +16,8 @@ private final class FixtureTransport: URLProtocol {
         var status = 200
         let body: String
         switch (request.httpMethod, address.path) {
-        case ("POST", "/api/auth/login") where cookie == nil:
+        case ("POST", "/api/auth/login") where cookie == nil,
+             ("POST", "/api/auth/register") where cookie == nil:
             headers["Set-Cookie"] = "ac_session=first-session; Path=/; Secure; HttpOnly; SameSite=Lax, ac_known=other; Path=/api/auth; HttpOnly"
             body = #"{"user":{"id":"first"},"logoutReceipt":"receipt"}"#
         case ("GET", "/api/auth/me") where cookie == "ac_session=first-session":
@@ -43,6 +44,12 @@ final class CoreAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureTransport.self]
         return CoreAPI(origin:try Origin("https://example.invalid"),cookie:cookie,configuration:configuration)
+    }
+
+    func testRegistrationReceivesNewSession() async throws {
+        let (result, cookie) = try await api().register(name: "Example", email: "sample@example.invalid", password: "example-fixture")
+        XCTAssertEqual(result.object("user").id, "first")
+        XCTAssertEqual(cookie, "first-session")
     }
 
     func testSessionAndUploadStayWithTheirAccount() async throws {
