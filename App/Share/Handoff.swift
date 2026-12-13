@@ -23,8 +23,9 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     var route: Route?
     /// Counts files opened in the app, so an open workspace imports them at once.
     var arrivals = 0
-    /// A file that could not be opened in the app, shown once a workspace is open.
-    var problem: String?
+    /// A file that could not be opened in the app, shown once a workspace of its account is open.
+    var problem: Problem?
+    struct Problem: Equatable { let owner: SignIn?; let message: String }
     /// The import running now; the next one waits for it.
     var imports: Task<Void,Never>?
 
@@ -96,13 +97,16 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
         box.remove(drop)
     }
 
-    /// "Open in Adastrion Code": the file becomes a draft in a new chat. It belongs to the account signed in,
-    /// or being restored, as it opened; with none, the next sign-in is asked. Checked and copied off the main
-    /// thread; a sign-out meanwhile drops it.
+    /// "Open in Adastrion Code": the file becomes a draft in a new chat. It belongs to the account signed in, or
+    /// being restored, as it opened (`SignIn.opener`); with none, the next sign-in is asked. Checked and copied off
+    /// the main thread; a sign-out meanwhile drops it.
     func open(file url: URL) {
-        let owner = Self.owner ?? UserDefaults.standard.string(forKey:Self.ownerKey).flatMap(SignIn.init(key:))
-        let generation = Self.generation
+        let signedIn = Self.owner, saved = UserDefaults.standard.string(forKey:Self.ownerKey), generation = Self.generation
         Task {
+            // The Keychain blocks its thread. Its credentials stay only while a sign-in is saved or being restored.
+            let owner: SignIn?
+            if let signedIn { owner = signedIn }
+            else { owner = await Task.detached { SignIn.opener(signedIn:nil,saved:saved,keptClient:(try? Vault.read())?.client) }.value }
             do {
                 let drop = try await Task.detached { try Handoff.copy(url,owner:owner) }.value
                 guard Self.generation == generation else { Self.box.remove(drop); return }
@@ -113,7 +117,7 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
                    ShareBox.inboxCopy(url,documents:documents) { try? FileManager.default.removeItem(at:url) }
                 #endif
                 arrivals += 1
-            } catch { if Self.generation == generation { problem = error.localizedDescription } }
+            } catch { if Self.generation == generation { problem = Problem(owner:owner,message:error.localizedDescription) } }
         }
     }
 
@@ -197,7 +201,10 @@ struct HandoffRoutes: ViewModifier {
             .onChange(of:Handoff.shared.problem,initial:true) {
                 guard let problem = Handoff.shared.problem else { return }
                 Handoff.shared.problem = nil
-                workspace.error = problem
+                // The message can name the file: only its own account sees it.
+                if let from = problem.owner {
+                    if Handoff.signIn(of:workspace).sameAccount(from.key) { workspace.error = problem.message }
+                } else { workspace.error = "A file opened before you signed in couldn’t be added." }
             }
             .alert(stuck?.title ?? "",isPresented:Binding(get:{ stuck != nil && !modal },set:{ if !$0 { stuck = nil } }),presenting:stuck) { item in
                 Button("Add to a new chat") { assign(item.drop) }
@@ -299,11 +306,9 @@ struct HandoffRoutes: ViewModifier {
             drop = made
         }
         let urls = drop.files.compactMap { path in Handoff.box.url(path,in:drop).map { (path,$0) } }
-        let chat: Record
+        var chat: Record
         if let id = drop.chat {
-            guard Self.safe(id) else { throw CoreError("The shared item’s conversation is unavailable.",status:404) }
-            chat = try await workspace.api.call("/api/chats/\(id)",query:["limit":"1"]).object("chat")
-            guard chat.id == id else { throw CoreError("The shared item’s conversation is unavailable.",status:404) }
+            chat = try await fetch(id)
         } else {
             let documents = urls.contains { UTType(filenameExtension:$0.1.pathExtension)?.conforms(to:.image) != true }
             var fields: [String:Any] = ["mode":documents ? "agent" : workspace.account.text("defaultMode","chat"),
@@ -311,6 +316,8 @@ struct HandoffRoutes: ViewModifier {
             if let project = drop.project { fields["projectId"] = project }
             chat = try await workspace.api.call("/api/chats","POST",fields).object("chat")
             guard !chat.id.isEmpty else { throw CoreError("Could not start a chat for the shared item.") }
+            // Signed out meanwhile: the manifest went with that sign-in, and nothing writes it again.
+            guard Handoff.owner == owner else { throw CancellationError() }
             // A retry adds to this chat rather than starting another.
             drop.chat = chat.id
             drop.project = nil
@@ -324,6 +331,8 @@ struct HandoffRoutes: ViewModifier {
             do { files.append(try await Task.detached { try Importer.document(url,textOnly:textOnly) }.value) }
             catch { left.append(path); problem = error.localizedDescription }
         }
+        // Deleted while the files were read: nothing is used up, and the owner is asked.
+        if !urls.isEmpty { chat = try await fetch(chat.id) }
         guard Handoff.owner == owner else { throw CancellationError() }
         if problem == nil { Handoff.finished(drop) } else {
             var rest = drop
@@ -339,6 +348,13 @@ struct HandoffRoutes: ViewModifier {
             go(Destination(owner:owner,chat:chat.id))
         }
         if let problem { throw Kept(message:problem) }
+    }
+
+    private func fetch(_ id: String) async throws -> Record {
+        guard Self.safe(id) else { throw CoreError("The shared item’s conversation is unavailable.",status:404) }
+        let chat = try await workspace.api.call("/api/chats/\(id)",query:["limit":"1"]).object("chat")
+        guard chat.id == id else { throw CoreError("The shared item’s conversation is unavailable.",status:404) }
+        return chat
     }
 
     /// "Add to a new chat": the drop becomes this account's, for a chat of its own.

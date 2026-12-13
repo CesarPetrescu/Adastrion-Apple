@@ -20,6 +20,7 @@ public struct AlertLedger: Codable, Equatable {
     /// Chats whose question alerted from the chat list alone, with when that list was read. The question
     /// (by its request key) that the Inbox lists later for such a chat is that one if it was opened by then;
     /// one opened later is another question and alerts.
+    /// No migration: build 8 (an array here) was never installed on a device; the phone went from build 7.
     private var asked: [String: Date] = [:]
     public init(owner: SignIn) { self.owner = owner }
 
@@ -71,32 +72,48 @@ public struct AlertLedger: Codable, Equatable {
         guard let items else { return alerts }
         let alerted = Set(alerts.compactMap(\.chat))
         var seen = Set<String>()
+        var settled = Set<String>()
         for item in items where !item.text("key").isEmpty && !item.flag("aged") {
             let key = item.text("key")
             seen.insert(key)
             let chat = item.text("chatId")
-            if item.text("kind") == "question", let when = asked[chat], let opened = ISOTime.date(item.text("createdAt")), opened <= when {
-                asked[chat] = nil
-                continue
+            var later = false
+            if item.text("kind") == "question", let when = asked[chat] {
+                settled.insert(chat)
+                if let opened = ISOTime.date(item.text("createdAt")), opened <= when { continue }
+                // Opened after the chat list alerted: another question, which alerts even on the Inbox's first read.
+                later = true
             }
-            guard inbox?.contains(key) == false, !alerted.contains(chat), silenced?.contains(item.text("profileId")) != true else { continue }
+            guard later ? inbox?.contains(key) != true : inbox?.contains(key) == false,
+                  !alerted.contains(chat), silenced?.contains(item.text("profileId")) != true else { continue }
             alerts.append(LocalAlert(id: chat.isEmpty ? "inbox-" + key : "chat-" + chat,
                                      title: item.text("kind").replacingOccurrences(of: "_", with: " ").capitalized,
                                      body: item.object("request").text("title", item.text("reason", "Open the Inbox to review it.")),
                                      chat: chat.isEmpty ? nil : chat))
         }
+        for chat in settled { asked[chat] = nil }
         inbox = seen
         return alerts
     }
 
-    /// What the app showed as it left the screen counts as seen. It only adds: a list that hadn't loaded yet,
-    /// or missed chats, forgets nothing, so nothing seen before alerts again.
+    /// What the app showed as it left the screen counts as seen. Each chat it showed is recorded as it is now, so
+    /// an error it recovered from alerts again if it fails again. Chats it didn't show keep what was known, so a
+    /// list that hadn't loaded yet forgets nothing.
     public mutating func saw(chats list: [Record], at now: Date = Date()) {
-        guard var known = chats else { return }
+        guard let before = chats else { return }
+        let shown = Set(list.map(\.id))
+        var known = before.filter { !shown.contains(String($0.prefix { $0 != ":" })) }
         for chat in list {
-            guard let (notice, key) = classify(chat), !known.contains(key) else { continue }
+            guard chat.text("status") == "needs_input" else {
+                // Its question was answered: the next one in this chat is a new question.
+                asked[chat.id] = nil
+                inbox = inbox?.filter { !$0.hasPrefix("question:" + chat.id + ":") }
+                if let (_, key) = classify(chat) { known.insert(key) }
+                continue
+            }
+            guard let (_, key) = classify(chat) else { continue }
             known.insert(key)
-            if notice == .waiting { asked[chat.id] = now }
+            if !before.contains(key) { asked[chat.id] = now }
         }
         chats = known
     }

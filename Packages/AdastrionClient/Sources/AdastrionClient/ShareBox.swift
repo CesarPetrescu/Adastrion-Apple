@@ -22,6 +22,14 @@ public struct SignIn: Codable, Hashable, Sendable {
         self.init(origin: parts[0], account: parts[1], client: parts[2])
     }
 
+    /// Whose a file opened in the app is: the signed-in account's; while signed out, the saved sign-in's only while
+    /// its credentials are still kept (being restored at launch). Otherwise nobody's, until an owner assigns it.
+    public static func opener(signedIn: SignIn?, saved key: String?, keptClient: String?) -> SignIn? {
+        if let signedIn { return signedIn }
+        guard let saved = key.flatMap(SignIn.init(key:)), keptClient == saved.client else { return nil }
+        return saved
+    }
+
     /// A saved `key` of another sign-in of this account, or build 7's "<origin> <account>".
     public func sameAccount(_ saved: String) -> Bool {
         saved == origin + " " + account || saved.hasPrefix(origin + "\n" + account + "\n")

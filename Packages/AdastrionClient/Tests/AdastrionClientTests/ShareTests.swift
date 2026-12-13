@@ -98,6 +98,19 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(box.pending(),[drop],"and keeps what was shared")
     }
 
+    /// Signed out, a file opened is the saved account's only while its credentials restore; after that, nobody's.
+    func testAnOpenedFileIsTheRestoringAccountsOnly() {
+        let a = SignIn(origin:"https://chat.example",account:"me",client:"c1")
+        let b = SignIn(origin:"https://chat.example",account:"you",client:"c2")
+        XCTAssertEqual(SignIn.opener(signedIn:b,saved:a.key,keptClient:"c1"),b)
+        XCTAssertEqual(SignIn.opener(signedIn:nil,saved:a.key,keptClient:"c1"),a,"opened while A's sign-in restores")
+        XCTAssertNil(SignIn.opener(signedIn:nil,saved:a.key,keptClient:nil),"A's session ended: the next sign-in is asked")
+        XCTAssertNil(SignIn.opener(signedIn:nil,saved:a.key,keptClient:"c3"))
+        XCTAssertNil(SignIn.opener(signedIn:nil,saved:nil,keptClient:"c1"))
+        XCTAssertNil(SignIn.opener(signedIn:nil,saved:"https://chat.example me",keptClient:"c1"))
+        XCTAssertEqual(SharedDrop(owner:SignIn.opener(signedIn:nil,saved:a.key,keptClient:nil)).claim(by:a),.ask)
+    }
+
     func testOnlyTheInboxCopyIsDeleted() {
         let documents = URL(fileURLWithPath:"/var/mobile/Containers/Data/Application/X/Documents")
         XCTAssertTrue(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/Report.pdf"),documents:documents))
@@ -156,6 +169,35 @@ final class AlertLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r5",opened:510)],at:at(600)),[])
         XCTAssertEqual(ledger.review(chats:[chat],inbox:[question("r6",opened:610)],at:at(620)).count,1)
         XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil,at:at(700)),[],"and when the Inbox is down at that check")
+    }
+
+    /// The Inbox's first read after the chat list alerted: the question that alerted stays quiet, a later one alerts.
+    func testALaterQuestionAlertsOnTheInboxsFirstRead() {
+        let waiting = chat.merging(["status":"needs_input"])
+        var ledger = AlertLedger(owner:owner)
+        _ = ledger.review(chats:[chat],inbox:nil,at:at(0))
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil,at:at(60)).count,1)
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r2",opened:90)],at:at(120)).map(\.body),["Q r2"])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r2",opened:90)],at:at(180)),[])
+        var same = AlertLedger(owner:owner)
+        _ = same.review(chats:[chat],inbox:nil,at:at(0))
+        _ = same.review(chats:[waiting],inbox:nil,at:at(60))
+        XCTAssertEqual(same.review(chats:[waiting],inbox:[question("r1",opened:30)],at:at(120)),[])
+    }
+
+    /// A chat the app showed recovering alerts when it fails or asks again; chats it didn't show keep what was known.
+    func testAShownRecoveryAlertsAgain() {
+        let other = chat.merging(["id":"c2"])
+        var ledger = AlertLedger(owner:owner)
+        _ = ledger.review(chats:[chat,other],inbox:[])
+        let failed = [chat.merging(["status":"error"]),other.merging(["status":"error"])]
+        XCTAssertEqual(ledger.review(chats:failed,inbox:[]).count,2)
+        ledger.saw(chats:[chat.merging(["status":"running"])])
+        XCTAssertEqual(ledger.review(chats:failed,inbox:[]).map(\.chat),["c1"],"c2 wasn't shown: still known")
+        let waiting = chat.merging(["status":"needs_input"])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r1",opened:Date().timeIntervalSince1970)]).count,1)
+        ledger.saw(chats:[chat.merging(["status":"running"])])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil).count,1,"asked again while the Inbox is down")
     }
 
     /// Leaving the screen records what the app showed and forgets nothing, however little had loaded.
