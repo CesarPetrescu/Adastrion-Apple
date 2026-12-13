@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AdastrionClient
+
+/// Administration, with the sections Android has natively. Only administrators see it; the server checks every call.
+struct AdminView: View {
+    let workspace: Workspace
+
+    var body: some View {
+        List {
+            if workspace.account.flag("isAdmin") {
+                Section("People") {
+                    row("Users", "person.2", "People who can sign in.") { AdminUsers(workspace: workspace) }
+                    row("Premium models", "diamond", "Who can use Premium models.") { AdminPremium(workspace: workspace) }
+                    row("Verified models", "checkmark.seal", "Who may use verified models.") { AdminVerified(workspace: workspace) }
+                    row("API", "curlybraces", "Personal API keys on this server.") { AdminApi(workspace: workspace) }
+                }
+                Section("Server") {
+                    row("Sandboxes and nodes", "shippingbox", "Running agent sandboxes and where they run.") { AdminSandboxes(workspace: workspace) }
+                    row("Errors", "exclamationmark.shield", "Look up an error report.") { AdminErrors(workspace: workspace) }
+                    row("System", "info.circle", "Models, sandbox image and isolation.") { AdminSystem(workspace: workspace) }
+                    row("Rollouts", "flag", "Atlas in people's chats and AI replies for Code.") { AdminRollouts(workspace: workspace) }
+                    row("Server Ledger", "flask", "Research for people without their own Ledger.") { AdminLedger(workspace: workspace) }
+                    row("Usage", "chart.bar", "Tokens by model and by person.") { AdminUsage(workspace: workspace) }
+                }
+            } else {
+                Text("Only administrators can open Admin.").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Administration")
+        .webFallback(workspace, .admin)
+    }
+
+    private func row<Destination: View>(_ title: String, _ symbol: String, _ detail: String,
+                                        @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            VStack(alignment: .leading) {
+                Label(title, systemImage: symbol)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("admin-" + title)
+    }
+}
+
+struct AdminUsers: View {
+    let workspace: Workspace
+    @State private var activity = Activity()
+    @State private var users: [Record] = []
+    @State private var adding = false
+
+    var body: some View {
+        List {
+            ActivityRows(activity: activity)
+            ForEach(users) { user in
+                NavigationLink {
+                    AdminUserView(workspace: workspace, user: user) { await load() }
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(user.text("name", user.text("email"))) + Text(user.flag("isAdmin") ? "  Admin" : "").foregroundColor(.secondary)
+                        Text(line(user)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("admin-user-" + user.text("email"))
+            }
+        }
+        .navigationTitle("Users")
+        .toolbar { ToolbarItem { Button("Add user", systemImage: "person.badge.plus") { adding = true }.accessibilityIdentifier("admin-add-user") } }
+        .sheet(isPresented: $adding) { NavigationStack { AdminNewUser(workspace: workspace) { await load() } } }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func line(_ user: Record) -> String {
+        let state = user.flag("disabled") ? "Disabled · " : ""
+        return "\(state)\(user.text("email")) · \(user.number("chatCount") ?? 0) chats · joined \(Words.date(user.text("createdAt")))"
+    }
+
+    private func load() async {
+        await activity.run { users = try await workspace.api.call("/api/admin/users").records("users") }
+    }
+}
+
+struct AdminUserView: View {
+    let workspace: Workspace
+    @State var user: Record
+    let changed: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var activity = Activity()
+    @State private var name = ""
+    @State private var email = ""
+    @State private var admin = false
+    @State private var enabled = true
+    @State private var password = ""
+    @State private var confirm: AdminAction?
+    private var me: Bool { user.id == workspace.account.id }
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            if me { Text("This is your own account. You cannot remove your own administrator role or disable yourself.").font(.footnote) }
+            Section("Account") {
+                TextField("Name", text: $name)
+                TextField("Email", text: $email).autocorrectionDisabled()
+                Toggle("Administrator", isOn: $admin).disabled(me)
+                Toggle("Can sign in", isOn: $enabled).disabled(me).accessibilityIdentifier("admin-user-enabled")
+                if !enabled && !user.flag("disabled") { Text("Disabling signs them out everywhere and stops their running agents.").font(.footnote) }
+                Button("Save changes") { save(.update(user, name: name, email: email, admin: admin, enabled: enabled), "Saved") }
+                    .accessibilityIdentifier("admin-user-save")
+            }
+            Section {
+                SecureField("New password", text: $password)
+                Button("Set password") { save(.password(user, password), "Password set") }.disabled(password.count < 10)
+            } header: { Text("Password") } footer: { Text("At least 10 characters. Setting it signs them out everywhere.") }
+            Section {
+                Button("Sign out everywhere") { confirm = .signOut(user) }
+                if !me { Button("Delete account", role: .destructive) { confirm = .deleteUser(user) }.accessibilityIdentifier("admin-user-delete") }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .navigationTitle(user.text("name", user.text("email")))
+        .onAppear { reset() }
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
+            Button(confirmTitle, role: .destructive) { if let confirm { save(confirm, "Done") } }
+        } message: { Text(confirmMessage) }
+    }
+
+    private var deleting: Bool {
+        if case .deleteUser? = confirm { return true }
+        return false
+    }
+    private var confirmTitle: String { deleting ? "Delete account" : "Sign out everywhere" }
+    private var confirmMessage: String {
+        deleting ? "\(user.text("email")) and all of their chats, workspaces and memories will be deleted. Running sandboxes are stopped."
+            : "\(user.text("email")) will be signed out of every browser and Code computer. The account stays enabled."
+    }
+
+    private func reset() {
+        name = user.text("name")
+        email = user.text("email")
+        admin = user.flag("isAdmin")
+        enabled = !user.flag("disabled")
+    }
+
+    private func save(_ action: AdminAction, _ message: String) {
+        confirm = nil
+        Task {
+            var removed = false
+            await activity.run(message) {
+                let reply = try await action.change().send(using: workspace.api)
+                if case .deleteUser = action { removed = true }
+                if case .signOut = action {
+                    activity.done = "Signed out \(reply.number("sessions") ?? 0) sessions and \(reply.number("devices") ?? 0) Code computers."
+                }
+                let updated = reply.object("user")
+                if updated.id == user.id { user = updated; password = ""; reset() }
+            }
+            await changed()
+            if removed { dismiss() }
+        }
+    }
+}
+
+struct AdminNewUser: View {
+    let workspace: Workspace
+    let created: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var activity = Activity()
+    @State private var name = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var admin = false
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: activity)
+            TextField("Name", text: $name).accessibilityIdentifier("admin-new-name")
+            TextField("Email", text: $email).autocorrectionDisabled().accessibilityIdentifier("admin-new-email")
+            SecureField("Password (10+ characters)", text: $password).accessibilityIdentifier("admin-new-password")
+            Toggle("Administrator", isOn: $admin)
+            Text("Share the password with them privately.").font(.footnote).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+        .disabled(activity.busy)
+        .navigationTitle("Add user")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("Create") { create() }.accessibilityIdentifier("admin-new-save") }
+        }
+    }
+
+    private func create() {
+        Task {
+            await activity.run {
+                _ = try await AdminAction.createUser(name: name, email: email, password: password, admin: admin).change().send(using: workspace.api)
+            }
+            if activity.problem == nil { await created(); dismiss() }
+        }
+    }
+}

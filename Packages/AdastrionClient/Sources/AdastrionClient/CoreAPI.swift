@@ -90,7 +90,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 /// One immutable origin and cookie per session, including for the socket and image downloads.
 public final class CoreAPI {
     public let origin: Origin
-    private let session: URLSession
+    let session: URLSession
     private let cookie: String
     public init(origin: Origin, cookie: String = "", configuration: URLSessionConfiguration = .ephemeral) {
         self.origin = origin

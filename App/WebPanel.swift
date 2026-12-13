@@ -132,7 +132,7 @@ struct ToolsView: View {
     var body: some View {
         List {
             Section("Work") {
-                link("Research","magnifyingglass",.research).accessibilityIdentifier("tools-research")
+                native("Research","magnifyingglass") { ResearchView(workspace:workspace) { dismiss() } }.accessibilityIdentifier("tools-research")
                 link("Schedules and automations","calendar",.schedules)
                 link("Projects and group chats","person.3",.projects)
                 link("File history and sharing","folder",.files)
@@ -143,16 +143,19 @@ struct ToolsView: View {
             }
             Section("Settings and connections") {
                 ForEach(ServerPage.Preference.allCases,id:\.self) { option in
-                    link(option.title,"gearshape",.settings(option))
+                    native(option.title,"gearshape") { SettingsScreen(workspace:workspace,tab:option) }.accessibilityIdentifier("settings-"+option.rawValue)
                 }
             }
             if workspace.account.flag("isAdmin") {
-                Section("Server") { link("Administration","server.rack",.admin) }
+                Section("Server") { native("Administration","server.rack") { AdminView(workspace:workspace) } }
             }
         }
         .navigationTitle("Tools")
         .toolbar { Button("Done") { dismiss() } }
         .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+    }
+    private func native<Screen: View>(_ title: String, _ symbol: String, @ViewBuilder _ screen: @escaping () -> Screen) -> some View {
+        NavigationLink(destination:screen) { Label(title,systemImage:symbol) }
     }
     private func link(_ title: String, _ symbol: String, _ destination: ServerPage) -> some View {
         Button { page = destination } label: {

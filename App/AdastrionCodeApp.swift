@@ -4,17 +4,19 @@ import AdastrionClient
 
 @main
 struct AdastrionCodeApp: App {
+    @AppStorage("appearance") private var appearance = "system"
+    private var scheme: ColorScheme? { appearance == "light" ? .light : appearance == "dark" ? .dark : nil }
     var body: some Scene {
         #if os(macOS)
         Window("Adastrion Code", id: "main") {
-            AccountView().tint(.indigo).frame(minWidth: 720, minHeight: 520)
+            AccountView().tint(.indigo).preferredColorScheme(scheme).frame(minWidth: 720, minHeight: 520)
         }
         .defaultSize(width: 1040, height: 730)
         .commands {
             SidebarCommands()
         }
         #else
-        WindowGroup { AccountView().tint(.indigo) }
+        WindowGroup { AccountView().tint(.indigo).preferredColorScheme(scheme) }
         #endif
     }
 }
