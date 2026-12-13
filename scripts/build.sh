@@ -17,8 +17,9 @@ case "$1" in
         test "$(plutil -extract BGTaskSchedulerPermittedIdentifiers.0 raw "$app/Info.plist")" = com.adastrion.code.alerts
         test "$(plutil -extract UIBackgroundModes.0 raw "$app/Info.plist")" = fetch
         test "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw "$app/Info.plist")" = public.data
-        # Signers such as iloader give extensions the app's ID plus a suffix and one App Group,
-        # group.<app ID>, which the app and extension derive at run time.
+        # iloader signs the extension with the app's own profile and entitlements, rewrites its ID to
+        # <app ID>.share and registers group.<app ID>, which both derive at run time. Ship no profile
+        # or signature, so that one profile is the only source of entitlements for both bundles.
         share="$app/PlugIns/AdastrionShare.appex"
         id="$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"
         test -x "$share/AdastrionShare"
@@ -28,7 +29,9 @@ case "$1" in
         for key in CFBundleShortVersionString CFBundleVersion; do
             test "$(plutil -extract $key raw "$share/Info.plist")" = "$(plutil -extract $key raw "$app/Info.plist")"
         done
-        test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' Share/AppGroup.entitlements)" = "group.$id"
+        for bundle in "$app" "$share"; do
+            test ! -e "$bundle/embedded.mobileprovision" && test ! -e "$bundle/_CodeSignature"
+        done
         stage="$(mktemp -d)"
         trap 'rm -rf "$stage"' EXIT
         mkdir "$stage/Payload"
