@@ -26,9 +26,10 @@ final class HostTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("src"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("out").path, withDestinationPath: "/etc")
-        XCTAssertEqual(try CodeHost.inside(dir.path, "src").relative, "src")
+        let root = try XCTUnwrap(Folders.realPath(dir.path))
+        XCTAssertEqual(try Folders.inside(root, "src").relative, "src")
         for bad in ["/etc/passwd", "../x", "src/../../x", "out/passwd"] {
-            XCTAssertThrowsError(try CodeHost.inside(dir.path, bad)) { XCTAssertEqual(($0 as? HostError)?.code, "forbidden_path") }
+            XCTAssertThrowsError(try Folders.inside(root, bad)) { XCTAssertEqual(($0 as? HostError)?.code, "forbidden_path") }
         }
     }
 

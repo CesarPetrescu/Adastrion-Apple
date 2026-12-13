@@ -67,8 +67,21 @@ public struct PiRuntime {
         guard sha256Hex(try Data(contentsOf: file, options: .mappedIfSafe)) == expected else {
             throw HostError("checksum_mismatch", "The Node download does not match its pinned SHA-256.")
         }
-        try run(URL(fileURLWithPath: "/usr/bin/tar"), ["-xzf", file.path, "-C", dir.path])
+        let stage = try HostPaths.directory(dir.appendingPathComponent(".stage-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try run(URL(fileURLWithPath: "/usr/bin/tar"), ["-xzf", file.path, "-C", stage.path])
+        try publish(stage.appendingPathComponent(name), as: dir.appendingPathComponent(name), entry: node)
         return node
+    }
+
+    /// Moves a complete install from its private staging folder into place in one rename, so an interrupted install
+    /// never looks finished. One another process put there first is kept; one without its `entry` (an earlier build's
+    /// interrupted install) is replaced.
+    /// ponytail: a staging folder an interrupted install left stays until removed by hand; sweep `.stage-*` if they pile up.
+    static func publish(_ staged: URL, as final: URL, entry: URL) throws {
+        if rename(staged.path, final.path) == 0 || FileManager.default.fileExists(atPath: entry.path) { return }
+        try? FileManager.default.removeItem(at: final)
+        guard rename(staged.path, final.path) == 0 else { throw HostError("install_failed", "Could not move the install into \(final.path).") }
     }
 
     static func installPi(_ dir: URL, node: URL, log: (String) -> Void) throws -> URL {
@@ -76,15 +89,16 @@ public struct PiRuntime {
         let pi = root.appendingPathComponent("node_modules/@earendil-works/pi-coding-agent")
         if FileManager.default.fileExists(atPath: pi.appendingPathComponent("dist/bundle/rpc-entry.js").path) { return pi }
         log("Installing Pi \(piVersion)…")
-        _ = try HostPaths.directory(root)
+        let stage = try HostPaths.directory(dir.appendingPathComponent(".stage-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: stage) }
         for file in ["package.json", "package-lock.json"] {
             guard let source = Bundle.module.url(forResource: "Pi/\(file)", withExtension: nil) else { throw HostError("missing_resource", "\(file) is missing.") }
-            try? FileManager.default.removeItem(at: root.appendingPathComponent(file))
-            try FileManager.default.copyItem(at: source, to: root.appendingPathComponent(file))
+            try FileManager.default.copyItem(at: source, to: stage.appendingPathComponent(file))
         }
         let bin = node.deletingLastPathComponent()
-        try run(bin.appendingPathComponent("npm"), ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd: root,
+        try run(bin.appendingPathComponent("npm"), ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd: stage,
                 env: ["PATH": "\(bin.path):/usr/bin:/bin"])
+        try publish(stage, as: root, entry: pi.appendingPathComponent("dist/bundle/rpc-entry.js"))
         return pi
     }
 
@@ -102,26 +116,30 @@ public struct PiRuntime {
 }
 
 /// The Adastrion Pi extension as Core serves it to this device: GET /api/code/device/pi-extension returns
-/// `{version, sha256, files: [{path, sha256, content}]}`; every file and the bundle hash are checked before use, and a
-/// verified bundle is kept under `home`/extension/<sha256> so a later start only compares the hash.
+/// `{version, sha256, files: [{path, sha256, content}]}`. Every file and the bundle hash are checked before use, and a
+/// verified bundle is kept under `home`/extension/<sha256> with its SHA256SUMS; every launch checks it again (a real
+/// folder directly in the cache, regular files only, every hash) before Pi loads it.
 enum PiExtension {
     static func fetch(_ link: CoreLink, home: URL = HostPaths.home) async throws -> URL {
         let r = try await link.device("GET", "/api/code/device/pi-extension")
         return try install(r, home: home)
     }
 
+    static let name = #"^[a-z0-9-]+\.ts$"#
+
     static func install(_ r: [String: Any], home: URL) throws -> URL {
-        guard let bundle = r["sha256"] as? String, bundle.count == 64, let files = r["files"] as? [[String: Any]], !files.isEmpty else {
+        guard let bundle = r["sha256"] as? String, bundle.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+              let files = r["files"] as? [[String: Any]], !files.isEmpty else {
             throw HostError("bad_response", "Core sent no Pi extension.")
         }
-        let dir = home.appendingPathComponent("extension/\(bundle)")
-        let index = dir.appendingPathComponent("index.ts")
-        if FileManager.default.fileExists(atPath: index.path) { return index }
+        let root = try HostPaths.directory(home.appendingPathComponent("extension"))
+        let dir = root.appendingPathComponent(bundle)
+        if let index = cached(dir, bundle: bundle) { return index }
         var lines: [String] = []
         var verified: [(String, Data)] = []
         for f in files {
             guard let path = f["path"] as? String, let sum = f["sha256"] as? String, let text = f["content"] as? String,
-                  path.range(of: #"^[a-z0-9-]+\.ts$"#, options: .regularExpression) != nil else {
+                  path.range(of: name, options: .regularExpression) != nil else {
                 throw HostError("bad_response", "Core sent a malformed extension file.")
             }
             let data = Data(text.utf8)
@@ -129,13 +147,39 @@ enum PiExtension {
             verified.append((path, data))
             lines.append("\(path) \(sum)\n")
         }
-        guard sha256Hex(Data(lines.sorted().joined().utf8)) == bundle, verified.contains(where: { $0.0 == "index.ts" }) else {
+        let manifest = Data(lines.sorted().joined().utf8)
+        guard sha256Hex(manifest) == bundle, verified.contains(where: { $0.0 == "index.ts" }) else {
             throw HostError("checksum_mismatch", "The Pi extension does not match its SHA-256.")
         }
-        let tmp = try HostPaths.directory(home.appendingPathComponent("extension/.\(bundle)-\(UUID().uuidString)"))
+        let tmp = try HostPaths.directory(root.appendingPathComponent(".\(bundle)-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: tmp) }
         for (path, data) in verified { try data.write(to: tmp.appendingPathComponent(path)) }
-        try? FileManager.default.moveItem(at: tmp, to: dir)
+        try manifest.write(to: tmp.appendingPathComponent("SHA256SUMS"))
+        // a cached copy that failed its check (changed, or a link) is replaced
+        if (try? FileManager.default.attributesOfItem(atPath: dir.path)) != nil { try FileManager.default.removeItem(at: dir) }
+        _ = rename(tmp.path, dir.path) // another process may have put it there first: either way it is checked now
+        guard let index = cached(dir, bundle: bundle) else { throw HostError("install_failed", "Could not keep the Pi extension in \(dir.path).") }
         return index
+    }
+
+    /// index.ts of the bundle kept at `dir`, if it still checks out: a folder (not a link) right in the cache, a
+    /// SHA256SUMS whose own hash is the bundle's, and every file it lists a regular file with that hash.
+    static func cached(_ dir: URL, bundle: String) -> URL? {
+        func regular(_ url: URL) -> Data? {
+            guard (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeRegular else { return nil }
+            return try? Data(contentsOf: url)
+        }
+        guard (try? FileManager.default.attributesOfItem(atPath: dir.path))?[.type] as? FileAttributeType == .typeDirectory,
+              let root = Folders.realPath(dir.deletingLastPathComponent().path), Folders.realPath(dir.path) == root + "/" + bundle,
+              let manifest = regular(dir.appendingPathComponent("SHA256SUMS")), sha256Hex(manifest) == bundle else { return nil }
+        var index = false
+        for line in String(decoding: manifest, as: UTF8.self).split(separator: "\n") {
+            let parts = line.split(separator: " ").map(String.init)
+            guard parts.count == 2, parts[0].range(of: name, options: .regularExpression) != nil,
+                  let data = regular(dir.appendingPathComponent(parts[0])), sha256Hex(data) == parts[1] else { return nil }
+            if parts[0] == "index.ts" { index = true }
+        }
+        return index ? dir.appendingPathComponent("index.ts") : nil
     }
 }
 #endif

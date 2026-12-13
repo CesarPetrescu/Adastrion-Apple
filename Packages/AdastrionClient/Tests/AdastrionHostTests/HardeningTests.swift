@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#if os(macOS) || os(Linux)
+import XCTest
+@testable import AdastrionHost
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// One check per finding of the host hardening review (numbers as in the review) that runs without a Mac, a Core or Pi:
+/// Core is a URLProtocol stub and the channel's frames are captured. Nothing here installs Node or starts Pi.
+final class HardeningTests: XCTestCase {
+    var work: URL!
+    var home: URL!
+    let server = "http://127.0.0.1:9"
+
+    override func setUpWithError() throws {
+        let tmp = try XCTUnwrap(Folders.realPath(FileManager.default.temporaryDirectory.path))
+        work = URL(fileURLWithPath: tmp).appendingPathComponent("host-hard-\(UUID().uuidString)")
+        home = work.appendingPathComponent("state")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        setenv("ADASTRION_HOST_HOME", home.path, 1)
+        Stub.reset { _, _, _ in (404, ["error": "not_found"]) }
+    }
+
+    override func tearDown() {
+        unsetenv("ADASTRION_HOST_HOME")
+        try? FileManager.default.removeItem(at: work)
+    }
+
+    // MARK: helpers
+
+    func dir(_ name: String) throws -> String {
+        let d = work.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.path
+    }
+
+    func code(_ body: () throws -> Void) -> String? {
+        do { try body(); return nil } catch { return (error as? HostError)?.code ?? "\(error)" }
+    }
+
+    func folder(_ path: String, on: Bool = true) -> HostState.Folder {
+        var f = HostState.Folder(id: UUID().uuidString.lowercased(), path: path, name: "f")
+        f.appControl = on; f.atlasDelegation = on; f.canonicalId = Folders.identity(path)
+        return f
+    }
+
+    func state(_ folders: [HostState.Folder], accepted: Bool = true) -> HostState {
+        var s = HostState(server: server)
+        s.deviceId = "dev-1"; s.refreshToken = "r"; s.accessToken = "a"; s.accessExpiresAt = .distantFuture
+        s.confirmedAt = accepted ? Date() : nil
+        s.folders = folders
+        return s
+    }
+
+    func makeHost(_ folders: [HostState.Folder]) async throws -> (CodeHost, Sent) {
+        let config = CoreLink.configuration()
+        config.protocolClasses = [Stub.self]
+        let link = try CoreLink(state: state(folders), session: URLSession(configuration: config), persist: false)
+        let host = try await CodeHost(link: link, version: "test")
+        let sent = Sent()
+        host.queue.sync { host.channel.tap = { sent.add($0) } }
+        return (host, sent)
+    }
+
+    func saveMeta(_ meta: Session.Meta) throws {
+        let d = home.appendingPathComponent("sessions/\(meta.chatId)")
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try JSONEncoder().encode(meta).write(to: d.appendingPathComponent("meta.json"))
+    }
+
+    func until(_ what: String, _ check: () -> Bool) async {
+        for _ in 0..<500 { if check() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTFail("timed out waiting for \(what)")
+    }
+
+    func id() -> String { UUID().uuidString.lowercased() }
+
+    func workspaces(_ list: [Frame]) -> (String, String, Frame) -> (Int, Frame) {
+        { method, path, body in
+            if method == "GET", path == "/api/code/device/workspaces" { return (200, ["workspaces": list]) }
+            if method == "PATCH" { return (200, ["workspace": list.first { path.hasSuffix($0["id"] as! String) } ?? [:]]) }
+            return (404, ["error": "not_found"])
+        }
+    }
+
+    // MARK: findings
+
+    /// #1: the host's state is written 0600 and is never listed, read or snapshotted, even from a folder containing it.
+    func testHostStateStaysPrivate() throws {
+        let file = home.appendingPathComponent("host.json")
+        try HostPaths.write(Data("{}".utf8), to: file)
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        try "a\n".write(to: work.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let root = work.path
+        XCTAssertEqual(Folders.deny(for: root), [home.path])
+        for p in ["state", "state/host.json", "./state/host.json", "state/sessions/x"] {
+            XCTAssertEqual(code { _ = try Folders.inside(root, p, deny: Folders.deny(for: root)) }, "forbidden_path", p)
+        }
+        let (_, listing, _) = try CodeHost.answer("files/get", cwd: root, start: nil, startedAt: Date(), held: false, params: ["path": ""])
+        let names = ((try JSONSerialization.jsonObject(with: listing) as? Frame)?["entries"] as? [Frame])?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(names, ["a.txt"])
+        XCTAssertEqual(code { _ = try CodeHost.answer("files/get", cwd: root, start: nil, startedAt: Date(), held: false, params: ["path": "state/host.json"]) }, "forbidden_path")
+        guard Git.run(["init", "-q"], cwd: root).status == 0 else { throw XCTSkip("git is not installed") }
+        let tree = try XCTUnwrap(Git.snapshot(root))
+        XCTAssertEqual(Git.text(["ls-tree", "-r", "--name-only", tree], cwd: root), "a.txt")
+    }
+
+    /// #2: a folder replaced at its path, or reached through a link, is not the registered one; a file that is a link
+    /// is never opened.
+    func testReplacedFolderIsNotTheRegisteredOne() throws {
+        let path = try dir("project")
+        let id = try XCTUnwrap(Folders.identity(path))
+        XCTAssertNil(code { try Folders.verify(path, id: id) })
+        try FileManager.default.moveItem(atPath: path, toPath: path + "-old") // still there: the new one gets another inode
+        _ = try dir("project")
+        XCTAssertEqual(code { try Folders.verify(path, id: id) }, "workspace_unavailable")
+        let link = work.appendingPathComponent("alias").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        XCTAssertEqual(code { try Folders.verify(link, id: Folders.identity(path)) }, "workspace_unavailable")
+        try "secret".write(toFile: work.appendingPathComponent("outside.txt").path, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: path + "/in.txt", withDestinationPath: work.appendingPathComponent("outside.txt").path)
+        XCTAssertEqual(code { _ = try CodeHost.read(path + "/in.txt", again: { (path + "/in.txt", "in.txt", true) }) }, "forbidden_path")
+    }
+
+    /// #3: a worktree of a folder below its repository's top runs in that folder of the checkout, and a snapshot hashes
+    /// only the folder's files.
+    func testSubfolderKeepsItsScope() throws {
+        let repo = try dir("repo")
+        guard Git.run(["init", "-q"], cwd: repo).status == 0 else { throw XCTSkip("git is not installed") }
+        let pkg = try dir("repo/pkg"), other = try dir("repo/other")
+        try "a\n".write(toFile: pkg + "/a.txt", atomically: true, encoding: .utf8)
+        try "b\n".write(toFile: other + "/b.txt", atomically: true, encoding: .utf8)
+        _ = Git.run(["add", "-A"], cwd: repo)
+        XCTAssertEqual(Git.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd: repo).status, 0)
+        try "secret\n".write(toFile: other + "/secret.txt", atomically: true, encoding: .utf8)
+        try "new\n".write(toFile: pkg + "/new.txt", atomically: true, encoding: .utf8)
+        let tree = try XCTUnwrap(Git.snapshot(pkg))
+        let names = Git.text(["ls-tree", "-r", "--name-only", tree], cwd: repo)?.split(separator: "\n").map(String.init)
+        XCTAssertEqual(names, ["other/b.txt", "pkg/a.txt", "pkg/new.txt"])
+        let w = try Git.worktree(pkg, chatId: id(), base: nil)
+        XCTAssertEqual(w.cwd, w.path + "/pkg")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: w.cwd + "/a.txt"))
+        XCTAssertNil(code { _ = try Folders.inside(w.cwd, "a.txt") })
+        XCTAssertEqual(code { _ = try Folders.inside(w.cwd, "../other/b.txt") }, "forbidden_path")
+    }
+
+    /// #4: Core's answer to a grant change never turns on here what this computer has off.
+    func testStaleReplyNeverTurnsAGrantOn() async throws {
+        var f = folder(try dir("project"))
+        f.atlasDelegation = false
+        Stub.reset(workspaces([["id": f.id, "appControl": true, "atlasDelegation": true]]))
+        let (host, _) = try await makeHost([f])
+        try await host.setGrants(f.id, appControl: true)
+        let now = await host.link.state.folders.first
+        XCTAssertEqual(now?.appControl, true)
+        XCTAssertEqual(now?.atlasDelegation, false)
+    }
+
+    /// #5: file views follow Core's registrations: off at Core is off here, a folder Core forgot is dropped, a grant off
+    /// here is turned off at Core, and the view is refused.
+    func testFileViewsFollowCoresGrants() async throws {
+        let f = folder(try dir("project")), gone = folder(try dir("gone"))
+        var local = f
+        local.atlasDelegation = false
+        let chat = id()
+        try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1"))
+        Stub.reset(workspaces([["id": f.id, "appControl": false, "atlasDelegation": true]]))
+        let (host, sent) = try await makeHost([local, gone])
+        host.queue.sync { host.handle(["type": "rpc.req", "id": "v1", "method": "files/get", "chatId": chat, "params": ["path": ""]]) }
+        await until("the file answer") { sent.first { $0["id"] as? String == "v1" } != nil }
+        let res = try XCTUnwrap(sent.first { $0["id"] as? String == "v1" })
+        XCTAssertEqual(res["ok"] as? Bool, false)
+        XCTAssertEqual((res["error"] as? Frame)?["code"] as? String, "registration_disabled")
+        let folders = await host.link.state.folders
+        XCTAssertEqual(folders.map(\.id), [f.id])
+        XCTAssertEqual(folders.first?.appControl, false)
+        XCTAssertTrue(Stub.calls.contains { $0.0 == "PATCH" && $0.2["atlasDelegation"] as? Bool == false })
+    }
+
+    /// #6: the grants and the session's folder are checked again when a prompt would reach Pi, and a revoked device
+    /// stops every session.
+    func testQueuedPromptIsCheckedAtDelivery() async throws {
+        let f = folder(try dir("project"))
+        let sub = try dir("project/sub")
+        let chat = id(), prompt = id()
+        // the session's own folder is not the one it started in any more
+        try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: sub, cwdId: "0:0", server: server, deviceId: "dev-1"))
+        let (host, sent) = try await makeHost([f])
+        host.queue.sync { host.handle(["type": "command", "chatId": chat, "commandId": prompt, "kind": "prompt", "generation": 0, "payload": ["message": "hi"]]) }
+        let meta = host.queue.sync { host.sessions[chat]!.meta }
+        XCTAssertEqual(meta.commands.first { $0.id == prompt }?.outcome, "failed")
+        XCTAssertEqual(meta.commands.first { $0.id == prompt }?.givenToPi, false)
+        XCTAssertTrue(sent.all.contains { $0["type"] as? String == "receipt" && $0["givenToPi"] as? Bool == false })
+        XCTAssertFalse(sent.all.contains { $0["type"] as? String == "receipt" && $0["givenToPi"] as? Bool == true })
+        // App control off here: the next prompt is refused outright
+        host.queue.sync { host.folders[0].appControl = false }
+        host.queue.sync { host.handle(["type": "command", "chatId": chat, "commandId": id(), "kind": "prompt", "generation": 0, "payload": ["message": "hi"]]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "registration_disabled")
+    }
+
+    /// #7: a sweep kills what carries the session's marker, whatever it is called, and says when nothing is left; a
+    /// stop for a session this computer does not have is refused.
+    func testSweepEndsMarkedProcesses() async throws {
+        let marker = id()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        p.arguments = ["30"]
+        p.environment = [Sweep.variable: marker]
+        try p.run()
+        await until("the marked process") { !Sweep.marked(marker).isEmpty }
+        let r = Sweep.sweep(marker)
+        XCTAssertTrue(r.empty)
+        XCTAssertEqual(r.killed, 1)
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationReason, .uncaughtSignal)
+        let (host, sent) = try await makeHost([])
+        host.queue.sync { host.handle(["type": "stop", "chatId": id(), "generation": 0, "requestKey": "k1"]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "unknown_session")
+        XCTAssertEqual(sent.all.last?["ref"] as? String, "k1")
+    }
+
+    /// #8 and #10: a restarted host lists the prompts it admitted as possibly given to Pi, never gives one again, and
+    /// resumes only its own sign-in's sessions. #13: a chunked command starts over at chunk 0.
+    func testRestartNeverRunsAPromptTwice() async throws {
+        let f = folder(try dir("project"))
+        let chat = id(), other = id(), given = id(), admitted = id(), done = id()
+        var meta = Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1")
+        meta.generation = 1
+        meta.commands = [.init(id: given, givenToPi: true, generation: 1), .init(id: admitted), .init(id: done, givenToPi: true, outcome: "delivered", generation: 1)]
+        try saveMeta(meta)
+        try saveMeta(Session.Meta(chatId: other, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: "https://other.example", deviceId: "dev-1"))
+        let (host, sent) = try await makeHost([f])
+        XCTAssertEqual(host.queue.sync { Array(host.sessions.keys) }, [chat])
+        let hello = host.queue.sync { host.sessions[chat]!.hello }
+        let commands = try XCTUnwrap(hello["commands"] as? [Frame])
+        XCTAssertEqual(commands.map { $0["givenToPi"] as? Bool }, [true, true, true])
+        XCTAssertEqual(commands.map { $0["generation"] as? Int }, [nil, nil, 1])
+        // Core sends the one it has no receipt for again, in two chunks after a restarted first one
+        let body = try JSONSerialization.data(withJSONObject: ["message": "hi"])
+        let head: Frame = ["type": "command", "chatId": chat, "commandId": admitted, "kind": "prompt", "generation": 1]
+        let chunk = { (i: Int, last: Bool, d: Data) in head.merging(["index": i, "last": last, "data": d.base64EncodedString()]) { $1 } }
+        host.queue.sync {
+            host.handle(chunk(0, false, Data("garbage".utf8)))
+            host.handle(chunk(0, false, body.prefix(5)))
+            host.handle(chunk(1, true, body.dropFirst(5)))
+        }
+        let receipt = try XCTUnwrap(sent.all.last { $0["type"] as? String == "receipt" })
+        XCTAssertEqual(receipt["commandId"] as? String, admitted)
+        XCTAssertEqual(receipt["givenToPi"] as? Bool, true)
+        let after = host.queue.sync { host.sessions[chat]!.hello }
+        XCTAssertEqual(after["queue"] as? [String], [])
+        XCTAssertEqual(host.queue.sync { host.sessions[chat]!.meta.commands.first { $0.id == admitted }?.outcome }, "failed")
+        // chunks that disagree on the generation are refused
+        host.queue.sync {
+            host.handle(chunk(0, false, body.prefix(5)).merging(["commandId": given]) { $1 })
+            host.handle(chunk(1, true, body.dropFirst(5)).merging(["commandId": given, "generation": 2]) { $1 })
+        }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "bad_frame")
+    }
+
+    /// #9: a cached extension is checked again on every launch: a changed file, a link or a malformed name is refused.
+    func testExtensionCacheIsRechecked() throws {
+        let files = [("index.ts", "export default 1\n")]
+        let entries = files.map { ["path": $0.0, "sha256": sha256Hex(Data($0.1.utf8)), "content": $0.1] }
+        let bundle = sha256Hex(Data(entries.map { "\($0["path"]!) \($0["sha256"]!)\n" }.sorted().joined().utf8))
+        let index = try PiExtension.install(["sha256": bundle, "files": entries], home: home)
+        let cache = index.deletingLastPathComponent()
+        XCTAssertNotNil(PiExtension.cached(cache, bundle: bundle))
+        try "export default 2\n".write(to: index, atomically: true, encoding: .utf8)
+        XCTAssertNil(PiExtension.cached(cache, bundle: bundle))
+        // installing again replaces the changed copy
+        XCTAssertEqual(try String(contentsOf: try PiExtension.install(["sha256": bundle, "files": entries], home: home), encoding: .utf8), "export default 1\n")
+        let moved = work.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: cache, to: moved)
+        try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: moved)
+        XCTAssertNil(PiExtension.cached(cache, bundle: bundle))
+        XCTAssertThrowsError(try PiExtension.install(["sha256": "../" + bundle.dropFirst(3), "files": entries], home: home))
+    }
+
+    /// #11: frames for another generation or an older controller never reach the current run; Atlas never answers a
+    /// session that was not started for it.
+    func testStaleFramesAreRefused() async throws {
+        let f = folder(try dir("project"))
+        let chat = id()
+        var meta = Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1")
+        meta.generation = 2
+        try saveMeta(meta)
+        let (host, sent) = try await makeHost([f])
+        host.queue.sync { host.handle(["type": "stop", "chatId": chat, "generation": 1, "requestKey": "old"]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "stale_generation")
+        host.queue.sync { host.handle(["type": "command", "chatId": chat, "commandId": id(), "kind": "prompt", "generation": 1, "payload": ["message": "x"]]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "stale_generation")
+        host.queue.sync {
+            host.handle(["type": "controller", "chatId": chat, "controllerRevision": 5])
+            host.handle(["type": "controller", "chatId": chat, "controllerRevision": 4])
+        }
+        XCTAssertEqual(host.queue.sync { host.sessions[chat]!.controller?["controllerRevision"] as? Int }, 5)
+        host.queue.sync { host.handle(["type": "answer", "chatId": chat, "questionId": "q", "requestKey": "a1", "atlas": true, "response": ["confirmed": true]]) }
+        XCTAssertEqual(sent.all.last?["code"] as? String, "forbidden")
+        host.queue.sync { host.handle(["type": "answer", "chatId": chat, "questionId": "q", "requestKey": "a2", "response": ["confirmed": true]]) }
+        XCTAssertEqual(sent.all.last?["status"] as? String, "invalid")
+    }
+
+    /// #12: a start sent again for the same chat and target gets the same session; another target is refused.
+    func testStartsCoalesce() async throws {
+        let f = folder(try dir("project")), g = folder(try dir("second"))
+        Stub.reset(workspaces([["id": f.id, "appControl": true, "atlasDelegation": true], ["id": g.id, "appControl": true, "atlasDelegation": true]]))
+        let (host, sent) = try await makeHost([f, g])
+        let chat = id()
+        let start = { (rpc: String, ws: String) -> Frame in ["type": "rpc.req", "id": rpc, "method": "session/start", "chatId": chat, "params": ["workspaceId": ws, "mode": "direct"]] }
+        host.queue.sync {
+            host.handle(start("s1", f.id))
+            host.handle(start("s2", f.id))
+            host.handle(start("s3", g.id))
+        }
+        await until("both answers") { sent.first { $0["id"] as? String == "s1" } != nil && sent.first { $0["id"] as? String == "s2" } != nil }
+        let r = ["s1", "s2", "s3"].map { rpc in sent.first { $0["id"] as? String == rpc } }
+        XCTAssertEqual(r.map { $0?["ok"] as? Bool }, [true, true, false])
+        XCTAssertEqual(((r[2]?["error"] as? Frame)?["code"]) as? String, "session_exists")
+        let session = { (i: Int) in ((r[i]?["result"] as? Frame)?["session"] as? Frame)?["cwd"] as? String }
+        XCTAssertEqual(session(0), f.path)
+        XCTAssertEqual(session(1), f.path)
+        XCTAssertEqual(host.queue.sync { host.sessions.count }, 1)
+        host.queue.sync { host.handle(start("s4", g.id)) }
+        XCTAssertEqual(((sent.first { $0["id"] as? String == "s4" }?["error"] as? Frame)?["code"]) as? String, "session_exists")
+    }
+
+    /// #13: sessions past what one hello holds go in pages of at most 256.
+    func testHelloIsPaged() {
+        let sessions: [Frame] = (0..<300).map { ["chatId": "\($0)"] }
+        XCTAssertEqual(Channel.pages(sessions, first: Wire.maxFrameBytes).map(\.count), [256, 44])
+        XCTAssertEqual(Channel.pages(sessions, first: 0).map(\.count), [0, 256, 44])
+    }
+
+    /// #14: an install moves into place whole; one already complete is kept, one missing its entry point is replaced.
+    func testRuntimeInstallsAreWhole() throws {
+        let final = work.appendingPathComponent("node"), entry = final.appendingPathComponent("bin/node")
+        func stage(_ text: String) throws -> URL {
+            let s = work.appendingPathComponent(".stage-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: s.appendingPathComponent("bin"), withIntermediateDirectories: true)
+            try text.write(to: s.appendingPathComponent("bin/node"), atomically: true, encoding: .utf8)
+            return s
+        }
+        try FileManager.default.createDirectory(at: final, withIntermediateDirectories: true) // an interrupted install
+        try "partial".write(to: final.appendingPathComponent("partial"), atomically: true, encoding: .utf8)
+        try PiRuntime.publish(try stage("one"), as: final, entry: entry)
+        XCTAssertEqual(try String(contentsOf: entry, encoding: .utf8), "one")
+        try PiRuntime.publish(try stage("two"), as: final, entry: entry)
+        XCTAssertEqual(try String(contentsOf: entry, encoding: .utf8), "one")
+    }
+
+    /// #15: device calls keep no cookies, credentials or cache, and never follow a redirect.
+    func testDeviceCallsCarryNoCookiesOrRedirects() {
+        let c = CoreLink.configuration()
+        XCTAssertNil(c.httpCookieStorage)
+        XCTAssertFalse(c.httpShouldSetCookies)
+        XCTAssertNil(c.urlCredentialStorage)
+        XCTAssertNil(c.urlCache)
+        let url = URL(string: "https://example.com/a")!
+        var followed: URLRequest?? = .none
+        NoRedirect().urlSession(URLSession.shared, task: URLSession.shared.dataTask(with: url),
+                                willPerformHTTPRedirection: HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil)!,
+                                newRequest: URLRequest(url: URL(string: "https://elsewhere.example/a")!)) { followed = .some($0) }
+        XCTAssertEqual(followed, .some(nil))
+    }
+
+    /// #16: a sign-in the person here did not accept cannot host.
+    func testUnacceptedSignInCannotHost() async throws {
+        let link = try CoreLink(state: state([], accepted: false), persist: false)
+        do { _ = try await CodeHost(link: link, version: "test"); XCTFail("hosted without acceptance") }
+        catch { XCTAssertEqual((error as? HostError)?.code, "not_accepted") }
+    }
+}
+
+/// Frames the host sent, in order.
+final class Sent {
+    private let lock = NSLock()
+    private var frames: [Frame] = []
+    func add(_ f: Frame) { lock.lock(); frames.append(f); lock.unlock() }
+    var all: [Frame] { lock.lock(); defer { lock.unlock() }; return frames }
+    func first(where match: (Frame) -> Bool) -> Frame? { all.first(where: match) }
+}
+
+/// Core as a stub: every request of the test's URLSession is answered by `handler` and recorded.
+final class Stub: URLProtocol {
+    private static let lock = NSLock()
+    private static var handler: (String, String, Frame) -> (Int, Frame) = { _, _, _ in (404, [:]) }
+    private static var recorded: [(String, String, Frame)] = []
+    static var calls: [(String, String, Frame)] { lock.lock(); defer { lock.unlock() }; return recorded }
+    static func reset(_ h: @escaping (String, String, Frame) -> (Int, Frame)) { lock.lock(); handler = h; recorded = []; lock.unlock() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+            stream.open()
+            while true { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; data.append(buffer, count: n) }
+            stream.close()
+            body = data
+        }
+        let frame = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? Frame } ?? [:]
+        let method = request.httpMethod ?? "GET", path = request.url?.path ?? ""
+        Stub.lock.lock()
+        Stub.recorded.append((method, path, frame))
+        let h = Stub.handler
+        Stub.lock.unlock()
+        let (status, json) = h(method, path, frame)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: (try? JSONSerialization.data(withJSONObject: json)) ?? Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+#endif

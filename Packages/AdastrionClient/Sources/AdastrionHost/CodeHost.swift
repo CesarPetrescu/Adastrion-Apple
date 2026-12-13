@@ -34,34 +34,46 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     var calls: [String: (Frame) -> Void] = [:]
     var commandChunks: [String: [Frame]] = [:]
     var folders: [HostState.Folder] = []
-    private var cachedRuntime: PiRuntime?
+    /// session/start calls in progress per chat: a repeat for the same target waits for the same session.
+    var starting: [String: (target: String, replies: [(Result<Frame, HostError>) -> Void])] = [:]
+    private var installing: Task<PiRuntime, Error>?
+    private var tail: Task<Void, Never>?
     private var lastError: String?
     /// Called on `queue` whenever the status changes.
     public var onChange: (Status) -> Void = { _ in }
 
+    /// Only for a sign-in the person at this computer accepted: nothing registers, grants or connects before that.
     public init(link: CoreLink, version: String) async throws {
+        let state = await link.state
+        guard state.accepted else { throw HostError("not_accepted", "This sign-in was not accepted on this computer. Sign in again.") }
         self.link = link
         self.version = version
-        folders = await link.state.folders
+        folders = state.folders
         channel = Channel(queue: queue, link: link, version: version, capabilities: Self.capabilities)
         gateway = try Loopback { [weak self] req, reply in self?.gate(req, reply) }
         channel.onFrame = { [weak self] in self?.handle($0) }
         channel.onState = { [weak self] state in
             guard let self else { return }
-            if state != .online { sessions.values.forEach { $0.disconnected() } }
+            if state != .online { sessions.values.forEach { $0.disconnected() }; commandChunks = [:] }
+            // a grant turned off in an app while this computer was away counts from now
+            else { Task { try? await self.sync() } }
             if case .stopped(let reason) = state { lastError = reason }
             changed()
         }
+        // signed out on Adastrion: no run of this computer's outlives it
+        channel.onRevoked = { [weak self] in self?.sessions.values.forEach { $0.stop([:], by: "host") } }
         channel.sessions = { [weak self] in self?.sessions.values.map(\.hello) ?? [] }
-        queue.sync { restore() }
+        queue.sync { restore(server: state.server, deviceId: state.deviceId) }
     }
 
-    /// Sessions of an earlier run: listed in the hello so Core keeps them, resumed in Pi on their next prompt.
-    private func restore() {
+    /// Sessions of an earlier run for this sign-in (server and device): listed in the hello so Core keeps them, resumed
+    /// in Pi on their next prompt. Another sign-in's stay on disk, unseen.
+    private func restore(server: String, deviceId: String) {
         let root = HostPaths.home.appendingPathComponent("sessions")
         for dir in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
                   let meta = try? JSONDecoder().decode(Session.Meta.self, from: data), Wire.validId(meta.chatId),
+                  meta.server == server, meta.deviceId == deviceId, dir.lastPathComponent == meta.chatId,
                   let s = try? Session(host: self, meta: meta) else { continue }
             sessions[meta.chatId] = s
         }
@@ -93,6 +105,16 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
 
     func folder(_ id: String) -> HostState.Folder? { folders.first { $0.id == id } }
 
+    /// Why Core's work may not go into `workspaceId` now (nil: it may): not registered here, App control (for Atlas,
+    /// also Atlas delegation) off here, or the folder at its path is not the one registered.
+    func allowed(_ workspaceId: String, atlas: Bool = false) -> HostError? {
+        guard let f = folder(workspaceId) else { return HostError("registration_disabled", "This folder is not registered on this computer.") }
+        guard f.appControl else { return HostError("registration_disabled", "App control is off for this folder on this computer.") }
+        if atlas && !f.atlasDelegation { return HostError("registration_disabled", "Atlas delegation is off for this folder on this computer.") }
+        do { try Folders.verify(f.path, id: f.canonicalId) } catch { return error as? HostError }
+        return nil
+    }
+
     func register(_ s: Session) {
         byKey[s.keys.model] = (s, "model")
         byKey[s.keys.internal] = (s, "internal")
@@ -103,11 +125,18 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         channel.send(["type": "error", "code": code, "message": message, "ref": commandId ?? "command"])
     }
 
+    /// Node and Pi, installed once however many sessions start at the same time.
     func runtime() async throws -> PiRuntime {
-        if let cachedRuntime { return cachedRuntime }
-        let r = try await PiRuntime.ensure()
-        cachedRuntime = r
-        return r
+        let task: Task<PiRuntime, Error> = queue.sync {
+            if let installing { return installing }
+            let t = Task { try await PiRuntime.ensure() }
+            installing = t
+            return t
+        }
+        do { return try await task.value } catch {
+            queue.sync { if installing == task { installing = nil } }
+            throw error
+        }
     }
 
     func extensionPath() async throws -> URL {
@@ -120,17 +149,18 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     func handle(_ f: Frame) {
         let type = f["type"] as? String ?? ""
         let session = (f["chatId"] as? String).flatMap { sessions[$0] }
+        let unknown = { (ref: Any?) in self.channel.send(["type": "error", "code": "unknown_session", "message": "This computer has no such session.", "ref": ref ?? "session"]) }
         switch type {
         case "rpc.req": request(f)
         case "rpc.res": if let id = f["id"] as? String { calls.removeValue(forKey: id)?(f) }
         case "command": command(f)
-        case "answer":
-            if let session { session.answer(f) }
-            else { channel.send(["type": "answer.ack", "chatId": f["chatId"] ?? "", "questionId": f["questionId"] ?? "", "requestKey": f["requestKey"] ?? "", "status": "invalid"]) }
-        case "stop":
-            if let session { session.stop(f) }
-            else { channel.send(["type": "stop.ack", "chatId": f["chatId"] ?? "", "generation": f["generation"] ?? 0, "requestKey": f["requestKey"] ?? "", "confirmed": true, "cleanup": "confirmed"]) }
-        case "controller": session?.controller = f; changed()
+        case "answer": if let session { session.answer(f) } else { unknown(f["requestKey"]) }
+        case "stop": if let session { session.stop(f) } else { unknown(f["requestKey"]) }
+        case "controller":
+            // an older revision arriving late never replaces a newer one
+            guard let session, (f["controllerRevision"] as? Int ?? 0) >= (session.controller?["controllerRevision"] as? Int ?? -1) else { return }
+            session.controller = f
+            changed()
         case "reconfigure":
             if let session, let config = f["config"] as? Frame { session.meta.config = try? JSONSerialization.data(withJSONObject: config); try? session.save() }
         case "session.resume":
@@ -147,16 +177,19 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         }
     }
 
-    /// A command's payload inline or joined from its chunks (at most 32 MiB).
+    /// A command's payload inline or joined from its chunks (at most 32 MiB). A chunk 0 again starts the command over;
+    /// chunks of one command must agree on its generation and kind. Partial commands end with their connection.
     private func command(_ f: Frame) {
         guard let chatId = f["chatId"] as? String, let id = f["commandId"] as? String else { return }
+        guard Wire.validId(id) else { return refuse(nil, "bad_frame", "The command id is malformed.") }
         guard f["kind"] as? String == "prompt" else { return refuse(id, "unsupported", "This host takes prompts only.") }
-        guard let session = sessions[chatId] else { return refuse(id, "not_found", "This computer has no such session.") }
+        guard let session = sessions[chatId] else { return refuse(id, "unknown_session", "This computer has no such session.") }
         if let payload = f["payload"] as? Frame { return session.command(f, payload: payload) }
-        var parts = commandChunks[id, default: []]
+        var parts = f["index"] as? Int == 0 ? [] : commandChunks[id, default: []]
         parts.append(f)
         let size = parts.reduce(0) { $0 + (($1["data"] as? String)?.count ?? 0) }
-        guard parts.count - 1 == f["index"] as? Int, size <= 44 * 1024 * 1024 else {
+        guard parts.count - 1 == f["index"] as? Int, size <= 44 * 1024 * 1024,
+              parts.allSatisfy({ $0["generation"] as? Int == f["generation"] as? Int && $0["chatId"] as? String == chatId }) else {
             commandChunks[id] = nil
             return refuse(id, "bad_frame", "The prompt's chunks arrived out of order.")
         }
@@ -187,49 +220,72 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
 
     // MARK: sessions
 
+    /// Core's session/start. A repeat for the same chat and target (a retry after a lost answer) gets the same session,
+    /// worktree included; another target is refused. The grants are read fresh from Core first and checked again when
+    /// the folder (or worktree) is ready: a start that lost its grant or folder meanwhile makes nothing.
     private func startSession(_ chatId: String, _ p: Frame, _ reply: @escaping (Result<Frame, HostError>) -> Void) {
-        guard Wire.validId(chatId), let workspaceId = p["workspaceId"] as? String, let folder = folder(workspaceId) else {
-            return reply(.failure(HostError("not_found", "This folder is not registered on this computer.")))
-        }
-        guard folder.appControl else { return reply(.failure(HostError("registration_disabled", "App control is off for this folder on this computer."))) }
-        if p["atlas"] as? Bool == true && !folder.atlasDelegation {
-            return reply(.failure(HostError("registration_disabled", "Atlas delegation is off for this folder on this computer.")))
-        }
-        if p["helper"] != nil { return reply(.failure(HostError("bad_request", "This host does not run Ultra helpers yet."))) }
+        guard Wire.validId(chatId), let workspaceId = p["workspaceId"] as? String else { return reply(.failure(HostError("bad_request", "Name the session and its folder."))) }
         let mode = p["mode"] as? String ?? "direct"
-        if let s = sessions[chatId] {
-            guard s.meta.workspaceId == workspaceId else { return reply(.failure(HostError("session_exists", "This chat already has a session in another folder."))) }
-            return reply(.success(["session": info(s, mode: mode)]))
-        }
-        let config = p["config"] as? Frame
         let base = p["base"] as? String
+        guard ["direct", "worktree"].contains(mode), mode == "worktree" || base == nil else { return reply(.failure(HostError("bad_request", "mode is direct or worktree; a base is for worktrees."))) }
+        if p["helper"] != nil { return reply(.failure(HostError("bad_request", "This host does not run Ultra helpers yet."))) }
+        let atlas = p["atlas"] as? Bool == true
+        let target = "\(workspaceId)/\(mode)/\(base ?? "")/\(atlas)"
+        if let pending = starting[chatId] {
+            guard pending.target == target else { return reply(.failure(HostError("session_exists", "This chat is being started for another folder."))) }
+            starting[chatId]?.replies.append(reply)
+            return
+        }
+        if let s = sessions[chatId] {
+            guard s.meta.workspaceId == workspaceId, s.meta.mode == mode else { return reply(.failure(HostError("session_exists", "This chat already has another session on this computer."))) }
+            if let e = allowed(workspaceId, atlas: atlas) { return reply(.failure(e)) }
+            return reply(.success(result(s)))
+        }
+        starting[chatId] = (target, [reply])
+        let config = p["config"] as? Frame
+        let finish = { [self] (r: Result<Frame, HostError>) -> Void in for done in starting.removeValue(forKey: chatId)?.replies ?? [] { done(r) } }
         Task {
             do {
+                try await sync()
+                guard let folder = try queue.sync(execute: { () throws -> HostState.Folder? in
+                    if let e = allowed(workspaceId, atlas: atlas) { throw e }
+                    return folder(workspaceId)
+                }) else { throw HostError("registration_disabled", "This folder is not registered on this computer.") }
                 let w = mode == "worktree" ? try Git.worktree(folder.path, chatId: chatId, base: base) : nil
-                let cwd = w?.path ?? folder.path
-                let worktree: Frame? = w.map { ["path": $0.path, "branch": $0.branch, "base": $0.base] }
+                let cwd = w?.cwd ?? folder.path
                 let tree = Git.snapshot(cwd)
+                let state = await link.state
                 queue.async { [self] in
-                    var meta = Session.Meta(chatId: chatId, workspaceId: workspaceId, cwd: cwd)
+                    // forgotten, turned off or replaced while the worktree or snapshot was made
+                    if let e = allowed(workspaceId, atlas: atlas) {
+                        if let w, let root = Git.root(folder.path) { Git.removeWorktree(w.path, root: root) }
+                        return finish(.failure(e))
+                    }
+                    var meta = Session.Meta(chatId: chatId, workspaceId: workspaceId, cwd: cwd, server: state.server, deviceId: state.deviceId)
+                    meta.cwdId = Folders.identity(cwd)
+                    meta.mode = mode
+                    meta.worktree = w.map { .init(path: $0.path, branch: $0.branch, base: $0.base) }
+                    meta.atlas = atlas
                     meta.startTree = tree
                     meta.config = config.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
                     do {
                         let s = try Session(host: self, meta: meta)
                         sessions[chatId] = s
-                        var result: Frame = ["session": info(s, mode: mode)]
-                        if let worktree { result["worktree"] = worktree }
-                        reply(.success(result))
+                        finish(.success(result(s)))
                         channel.send(["type": "session.open", "chatId": chatId])
                         changed()
-                    } catch { reply(.failure(HostError("workspace_unavailable", error.localizedDescription))) }
+                    } catch { finish(.failure(HostError("workspace_unavailable", error.localizedDescription))) }
                 }
-            } catch let e as HostError { queue.async { reply(.failure(e)) } }
-            catch { queue.async { reply(.failure(HostError("workspace_unavailable", error.localizedDescription))) } }
+            } catch let e as HostError { queue.async { finish(.failure(e)) } }
+            catch { queue.async { finish(.failure(HostError("workspace_unavailable", error.localizedDescription))) } }
         }
     }
 
-    private func info(_ s: Session, mode: String) -> Frame {
-        ["chatId": s.chatId, "generation": s.generation, "workspaceId": s.meta.workspaceId, "mode": mode, "cwd": s.meta.cwd]
+    /// session/start's answer for `s`, the same every time it is asked for.
+    private func result(_ s: Session) -> Frame {
+        var r: Frame = ["session": ["chatId": s.chatId, "generation": s.generation, "workspaceId": s.meta.workspaceId, "mode": s.meta.mode, "cwd": s.meta.cwd]]
+        if let w = s.meta.worktree { r["worktree"] = ["path": w.path, "branch": w.branch, "base": w.base] }
+        return r
     }
 
     /// Stops every session's run on this computer.
@@ -237,59 +293,122 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
 
     // MARK: folders
 
-    /// Registers a folder with Core (both grants off) and keeps it here; `bookmark` is the Mac's security-scoped one.
-    public func addFolder(_ url: URL, bookmark: Data? = nil) async throws -> HostState.Folder {
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let attrs = try FileManager.default.attributesOfItem(atPath: path)
-        guard attrs[.type] as? FileAttributeType == .typeDirectory,
-              let dev = (attrs[.systemNumber] as? NSNumber)?.uint64Value, let ino = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value else {
-            throw HostError("not_a_folder", "Choose a folder.")
+    /// Folder changes one at a time (registration, grants, forget, the sync with Core), so a late answer from Core never
+    /// undoes a newer change here.
+    private func serial<T>(_ body: @escaping () async throws -> T) async throws -> T {
+        let task: Task<T, Error> = queue.sync {
+            let previous = tail
+            let t = Task { _ = await previous?.value; return try await body() }
+            tail = Task { _ = try? await t.value }
+            return t
         }
-        var body: Frame = ["displayPath": path, "canonicalId": "\(String(dev, radix: 16)):\(String(ino, radix: 16))",
-                           "name": String(URL(fileURLWithPath: path).lastPathComponent.prefix(80))]
-        if let root = Git.root(path) { body["gitRoot"] = root }
-        let r = try await link.device("POST", "/api/code/device/workspaces", body: body)
-        guard let w = r["workspace"] as? Frame, let id = w["id"] as? String else { throw HostError("bad_response", "Core sent no folder.") }
-        var folder = HostState.Folder(id: id, path: path, name: w["name"] as? String ?? body["name"] as! String)
-        folder.bookmark = bookmark
-        try await saveFolder(folder)
-        return folder
+        return try await task.value
+    }
+
+    /// The saved folders as the queue sees them; the run of a session whose folder lost App control stops.
+    private func publish() async {
+        let all = await link.state.folders
+        queue.sync {
+            folders = all
+            for s in sessions.values where s.busy && allowed(s.meta.workspaceId) != nil { s.stop([:], by: "host") }
+            changed()
+        }
+    }
+
+    /// Core's registrations and this computer's brought in line, as the companion does: one Core no longer has is
+    /// dropped here, a grant stays on here only while Core has it on too, and one off here but on at Core is turned off
+    /// there. At every connect and before every start and file call.
+    func sync() async throws {
+        try await serial { [self] in
+            let r = try await link.device("GET", "/api/code/device/workspaces")
+            var remote: [String: Frame] = [:]
+            for w in r["workspaces"] as? [Frame] ?? [] { if let id = w["id"] as? String { remote[id] = w } }
+            for f in await link.state.folders {
+                guard let w = remote[f.id] else { continue }
+                var patch: Frame = [:]
+                if w["appControl"] as? Bool == true, !f.appControl { patch["appControl"] = false }
+                if w["atlasDelegation"] as? Bool == true, !f.atlasDelegation { patch["atlasDelegation"] = false }
+                if !patch.isEmpty { _ = try? await link.device("PATCH", "/api/code/device/workspaces/\(f.id)", body: patch) }
+            }
+            try await link.update { state in
+                state.folders = state.folders.compactMap { f in
+                    guard let w = remote[f.id] else { return nil }
+                    var f = f
+                    f.appControl = f.appControl && w["appControl"] as? Bool == true
+                    f.atlasDelegation = f.atlasDelegation && w["atlasDelegation"] as? Bool == true
+                    return f
+                }
+            }
+            await publish()
+        }
+    }
+
+    /// Registers a folder with Core and keeps it here with its identity; `bookmark` is the Mac's security-scoped one.
+    /// Both grants are off unless this computer already held them for this same folder and Core still has them.
+    public func addFolder(_ url: URL, bookmark: Data? = nil) async throws -> HostState.Folder {
+        try await serial { [self] in
+            guard let path = Folders.realPath(url.path), let identity = Folders.identity(path) else { throw HostError("not_a_folder", "Choose a folder.") }
+            var body: Frame = ["displayPath": path, "canonicalId": identity, "name": String(URL(fileURLWithPath: path).lastPathComponent.prefix(80))]
+            if let root = Git.root(path) { body["gitRoot"] = root }
+            let r = try await link.device("POST", "/api/code/device/workspaces", body: body)
+            guard let w = r["workspace"] as? Frame, let id = w["id"] as? String else { throw HostError("bad_response", "Core sent no folder.") }
+            let had = await link.state.folders.first { $0.id == id && $0.path == path && $0.canonicalId == identity }
+            var folder = HostState.Folder(id: id, path: path, name: w["name"] as? String ?? body["name"] as! String)
+            folder.bookmark = bookmark ?? had?.bookmark
+            folder.canonicalId = identity
+            folder.appControl = had?.appControl == true && w["appControl"] as? Bool == true
+            folder.atlasDelegation = had?.atlasDelegation == true && w["atlasDelegation"] as? Bool == true
+            try await link.update { state in
+                state.folders.removeAll { $0.id == id }
+                state.folders.append(folder)
+            }
+            await publish()
+            return folder
+        }
     }
 
     /// Turns App control or Atlas delegation on or off. Call only after the person at this computer confirmed it:
-    /// Core takes a grant turned on only from the device itself.
+    /// Core takes a grant turned on only from the device itself. A grant goes off here before Core is asked; Core's
+    /// answer never turns on here what this computer has not (a flag not asked for keeps its value here).
     public func setGrants(_ id: String, appControl: Bool? = nil, atlasDelegation: Bool? = nil) async throws {
-        guard var folder = await link.state.folders.first(where: { $0.id == id }) else { throw HostError("not_found", "Unknown folder.") }
-        var body: Frame = [:]
-        if let appControl { body["appControl"] = appControl }
-        if let atlasDelegation { body["atlasDelegation"] = atlasDelegation }
-        // Off locally first, so a failed call never leaves this computer more permissive than Core.
-        if appControl == false { folder.appControl = false }
-        if atlasDelegation == false { folder.atlasDelegation = false }
-        try await saveFolder(folder)
-        let r = try await link.device("PATCH", "/api/code/device/workspaces/\(id)", body: body)
-        let w = r["workspace"] as? Frame ?? [:]
-        folder.appControl = w["appControl"] as? Bool ?? false
-        folder.atlasDelegation = w["atlasDelegation"] as? Bool ?? false
-        try await saveFolder(folder)
-    }
-
-    /// Stops the folder's sessions, removes its registration on Core and forgets it here.
-    public func forget(_ id: String) async throws {
-        queue.sync { sessions.values.filter { $0.meta.workspaceId == id }.forEach { $0.stop([:], by: "host"); $0.close() } }
-        do { _ = try await link.device("DELETE", "/api/code/device/workspaces/\(id)") }
-        catch let e as HostError where e.status == 404 {}
-        try await link.update { $0.folders.removeAll { $0.id == id } }
-        let all = await link.state.folders
-        queue.sync { folders = all; changed() }
-    }
-
-    private func saveFolder(_ folder: HostState.Folder) async throws {
-        try await link.update { state in
-            if let i = state.folders.firstIndex(where: { $0.id == folder.id }) { state.folders[i] = folder } else { state.folders.append(folder) }
+        try await serial { [self] in
+            guard let folder = await link.state.folders.first(where: { $0.id == id }) else { throw HostError("not_found", "Unknown folder.") }
+            if appControl == true || atlasDelegation == true { try Folders.verify(folder.path, id: folder.canonicalId) }
+            var body: Frame = [:]
+            if let appControl { body["appControl"] = appControl }
+            if let atlasDelegation { body["atlasDelegation"] = atlasDelegation }
+            try await change(id) { f in
+                if appControl == false { f.appControl = false }
+                if atlasDelegation == false { f.atlasDelegation = false }
+            }
+            let r = try await link.device("PATCH", "/api/code/device/workspaces/\(id)", body: body)
+            let w = r["workspace"] as? Frame ?? [:]
+            try await change(id) { f in
+                f.appControl = w["appControl"] as? Bool == true && (appControl ?? f.appControl)
+                f.atlasDelegation = w["atlasDelegation"] as? Bool == true && (atlasDelegation ?? f.atlasDelegation)
+            }
         }
-        let all = await link.state.folders
-        queue.sync { folders = all; changed() }
+    }
+
+    private func change(_ id: String, _ edit: @escaping (inout HostState.Folder) -> Void) async throws {
+        try await link.update { state in if let i = state.folders.firstIndex(where: { $0.id == id }) { edit(&state.folders[i]) } }
+        await publish()
+    }
+
+    /// Stops the folder's sessions, removes its registration on Core and forgets it here. It stops counting here first,
+    /// so a start still in progress makes nothing.
+    public func forget(_ id: String) async throws {
+        try await serial { [self] in
+            queue.sync {
+                folders.removeAll { $0.id == id }
+                sessions.values.filter { $0.meta.workspaceId == id }.forEach { $0.stop([:], by: "host"); $0.close() }
+            }
+            do { _ = try await link.device("DELETE", "/api/code/device/workspaces/\(id)") }
+            catch let e as HostError where e.status == 404 {}
+            catch { await publish(); throw error }
+            try await link.update { $0.folders.removeAll { $0.id == id } }
+            await publish()
+        }
     }
 
     // MARK: gateway for Pi
@@ -369,9 +488,13 @@ final class StreamRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     func start() {
-        session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        session = URLSession(configuration: CoreLink.configuration(), delegate: self, delegateQueue: nil)
         session!.dataTask(with: request).resume()
     }
+
+    /// A model call never follows a redirect (CoreLink's policy).
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let http = response as! HTTPURLResponse

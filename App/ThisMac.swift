@@ -200,7 +200,8 @@ struct ThisMacView: View {
             Button("Turn on") { Task { await mac.set(c.folder, app: c.atlas ? nil : true, atlas: c.atlas ? true : nil) } }
             Button("Cancel", role: .cancel) {}
         } message: { c in
-            Text((c.atlas ? AdastrionHostInfo.atlasConsent : AdastrionHostInfo.appControlConsent) + "\n\n" + c.folder.path)
+            Text((c.atlas ? AdastrionHostInfo.atlasConsent : AdastrionHostInfo.appControlConsent) + "\n\n" + c.folder.path
+                 + "\nAccount: " + (mac.state?.account.email ?? ""))
         }
         .confirmationDialog("Forget \(forgetting?.name ?? "this folder")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
                             presenting: forgetting) { f in
