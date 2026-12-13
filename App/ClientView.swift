@@ -114,7 +114,7 @@ struct ClientView: View {
         .onChange(of:incoming,initial:true) { showLinkIfReady() }
         .onChange(of:sheet?.id) { showLinkIfReady() }
         .task(id: workspace.query) { await workspace.search() }
-        .modifier(HandoffRoutes(workspace:workspace,modal:sheet != nil,open:finish) { sheet = .inbox })
+        .modifier(HandoffRoutes(workspace:workspace,modal:sheet != nil || covered,open:finish) { sheet = .inbox })
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
@@ -173,6 +173,9 @@ struct ClientView: View {
             }.font(.callout).padding().background(.bar)
         }
     }
+
+    /// The open chat's Files and transfers sheet can hold an unsaved text editor: navigation waits for it.
+    private var covered: Bool { workspace.transfersOpen != nil && workspace.transfersOpen == workspace.selected }
 
     private func showLinkIfReady() {
         guard sheet == nil, let url = incoming else { return }

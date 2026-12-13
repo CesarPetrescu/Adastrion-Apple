@@ -18,6 +18,10 @@ let package = Package(
         ], resources: [.copy("Pi")]),
         .executableTarget(name: "adastrion-host", dependencies: ["AdastrionHost"]),
         .testTarget(name: "AdastrionClientTests", dependencies: ["AdastrionClient"]),
+        // App/Workspace.swift, linked in, against a stub Core: delivery, sign-out and membership races.
+        // Linux: libswiftObservation.so references swift::threading::fatal, which no runtime library exports.
+        .testTarget(name: "AppWorkspaceTests", dependencies: ["AdastrionClient"],
+                    linkerSettings: [.unsafeFlags(["-Xlinker", "--allow-shlib-undefined"], .when(platforms: [.linux]))]),
         .testTarget(name: "AdastrionHostTests", dependencies: ["AdastrionHost"])
     ]
 )

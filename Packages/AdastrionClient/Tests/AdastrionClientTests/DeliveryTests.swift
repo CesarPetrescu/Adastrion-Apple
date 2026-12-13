@@ -45,6 +45,59 @@ final class PendingDraftTests: XCTestCase {
         XCTAssertFalse(d.holding)
     }
 
+    /// N5: after a lost reply, a refused retry can't prove Core lacks the post. Its key and body stay,
+    /// and new content waits apart until a send is confirmed or the composer is cleared.
+    func testRefusedRetryAfterALostReplyKeepsThePostApart() throws {
+        var d = PromptDraft()
+        d.updateText("X", revision:nil)
+        let key = d.key
+        d.posting(try d.body(for:chat, controller:c, device:nil, running:true))
+        d.lost()
+        d.add("Y", pending:false, revision:nil)
+        d.refused()
+        XCTAssertEqual([d.key, d.text, d.heldText], [key, "X", "Y"])
+        let retry = try d.body(for:chat, controller:c, device:nil, running:false)
+        XCTAssertEqual(retry["clientId"] as? String, key)
+        XCTAssertEqual(retry["behavior"] as? String, "steer")
+        // An edit is a new message; content shared meanwhile still waits for a confirmed send.
+        d.updateText("X2", revision:nil)
+        d.add("Z", pending:false, revision:nil)
+        XCTAssertEqual([d.text, d.heldText], ["X2", "Y\n\nZ"])
+        d.posting(try d.body(for:chat, controller:c, device:nil, running:false))
+        d.refused()
+        XCTAssertNil(d.attempt)
+        XCTAssertEqual(d.heldText, "Y\n\nZ")
+        XCTAssertEqual(d.next(revision:nil)?.text, "Y\n\nZ")
+        // Clearing the composer ends the wait.
+        d.updateText("", revision:nil)
+        XCTAssertEqual(d.text, "Y\n\nZ")
+        XCTAssertNil(d.unresolved)
+        // A relaunch can't know how a saved attempt ended either.
+        var saved = PromptDraft()
+        saved.updateText("S", revision:nil)
+        saved.posting(try saved.body(for:chat, controller:c, device:nil, running:false))
+        let origin = try Origin("https://example.invalid")
+        var restored = try XCTUnwrap(DraftSnapshot(origin:origin, user:"u", client:"p", drafts:["c":saved])
+            .restore(origin:origin, user:"u", client:"p")?["c"])
+        restored.refused()
+        XCTAssertEqual(restored.unresolved, saved.key)
+        XCTAssertNotNil(restored.attempt)
+    }
+
+    /// #5: one limit for what a message carries, applied to the draft that receives new files.
+    func testAttachmentLimit() throws {
+        let photo = DraftFile(name:"p.jpg", data:Data(count:4), image:true)
+        let doc = DraftFile(name:"a.txt", data:Data(), image:false)
+        XCTAssertNoThrow(try PromptDraft.limit(Array(repeating:photo, count:8) + Array(repeating:doc, count:10)))
+        XCTAssertThrowsError(try PromptDraft.limit(Array(repeating:photo, count:9)))
+        XCTAssertThrowsError(try PromptDraft.limit(Array(repeating:doc, count:11)))
+        var d = PromptDraft()
+        d.updateText("X", revision:nil)
+        d.add("", files:[photo], pending:true, revision:nil)
+        XCTAssertEqual(d.receiving(pending:true).count, 1)
+        XCTAssertTrue(d.receiving(pending:false).isEmpty)
+    }
+
     /// #19: an uncertain send retries by itself a bounded number of times.
     func testUncertainSendBacksOffThenStops() {
         var outbox = Outbox()

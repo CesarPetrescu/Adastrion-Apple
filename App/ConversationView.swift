@@ -7,7 +7,6 @@ struct ConversationView: View {
     let chat: Record
     @State private var chatTools = false
     @State private var advanced = false
-    @State private var transfers = false
     @State private var inspector = false
     @State private var settings = false
     @State private var finding = false
@@ -65,7 +64,7 @@ struct ConversationView: View {
                     Label("Share conversation link",systemImage:"square.and.arrow.up")
                 }
                 if chat.isCode || chat.text("mode") == "agent" {
-                    Button("Files and transfers",systemImage:"folder") { transfers = true }
+                    Button("Files and transfers",systemImage:"folder") { workspace.transfersOpen = chat.id }
                 }
                 Button("Chat tools and workers") { chatTools = true }
                 Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") { advanced = true }
@@ -76,7 +75,7 @@ struct ConversationView: View {
         }
         .sheet(isPresented:$chatTools) { ChatToolsView(workspace:workspace,chat:chat) }
         .sheet(isPresented:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { ChatWorkspaceView(workspace:workspace,chat:chat) }
-        .sheet(isPresented:$transfers) {
+        .sheet(isPresented:Binding(get:{ workspace.transfersOpen == chat.id },set:{ workspace.transfersOpen = $0 ? chat.id : nil })) {
             NavigationStack { TransfersView(workspace:workspace,chat:chat) }
                 #if os(macOS)
                 .frame(minWidth:540,minHeight:520)
