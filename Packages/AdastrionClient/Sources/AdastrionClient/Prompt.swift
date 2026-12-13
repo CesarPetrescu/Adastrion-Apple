@@ -189,6 +189,7 @@ public struct DraftSnapshot: Codable, Sendable {
         var attempt: String?
         var held: String?
         var unresolved: String?
+        var conflict: Bool?
     }
     private let origin: String
     private let user: String
@@ -203,7 +204,7 @@ public struct DraftSnapshot: Codable, Sendable {
             guard !draft.empty, draft.files.isEmpty else { return nil }
             return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp,
                          attempt:draft.attempt,held:draft.heldText.isEmpty ? nil : draft.heldText,
-                         unresolved:draft.unresolved)
+                         unresolved:draft.unresolved,conflict:draft.conflict ? true : nil)
         }
     }
 
@@ -228,5 +229,7 @@ private extension PromptDraft {
         heldText = saved.held ?? ""
         // An attempt saved before its post has no known answer.
         unresolved = saved.unresolved ?? (saved.attempt == nil ? nil : saved.key)
+        // A refused key stays refused after a relaunch: Send waits for Send as new.
+        conflict = saved.conflict ?? false
     }
 }

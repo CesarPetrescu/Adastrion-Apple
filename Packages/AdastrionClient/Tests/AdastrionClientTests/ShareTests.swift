@@ -200,6 +200,21 @@ final class AlertLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil).count,1,"asked again while the Inbox is down")
     }
 
+    /// A row older than the last background check (a list loaded before it, shown offline) doesn't rearm its alert.
+    func testAnOlderShownRowDoesNotRearm() {
+        var ledger = AlertLedger(owner:owner)
+        _ = ledger.review(chats:[chat],inbox:[])
+        let failed = [chat.merging(["status":"error"])]
+        let check = Date()
+        XCTAssertEqual(ledger.review(chats:failed,inbox:[],at:check).count,1)
+        let stale = chat.merging(["updatedAt":ISO8601DateFormatter().string(from:check.addingTimeInterval(-60))])
+        ledger.saw(chats:[stale])
+        XCTAssertEqual(ledger.review(chats:failed,inbox:[]),[],"the offline row predates the alert")
+        let recovered = chat.merging(["updatedAt":ISO8601DateFormatter().string(from:Date().addingTimeInterval(60))])
+        ledger.saw(chats:[recovered])
+        XCTAssertEqual(ledger.review(chats:failed,inbox:[]).count,1,"a newer recovery alerts again")
+    }
+
     /// Leaving the screen records what the app showed and forgets nothing, however little had loaded.
     func testALeavingSnapshotOnlyAdds() {
         var ledger = AlertLedger(owner:owner)

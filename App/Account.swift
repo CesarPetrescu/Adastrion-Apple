@@ -86,7 +86,8 @@ final class Account {
         attempted = true
         loading = true
         stalled = nil
-        defer { loading = false }
+        Handoff.restoring = true
+        defer { loading = false; if stalled == nil { Handoff.restoring = false } }
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--test-workspace") {
@@ -222,7 +223,7 @@ struct AccountView: View {
                     Text(problem + "\n" + session.address)
                 } actions: {
                     Button("Retry") { Task { await session.restore(again: true) } }.buttonStyle(.borderedProminent)
-                    Button("Sign in again") { session.stalled = nil }
+                    Button("Sign in again") { session.stalled = nil; Handoff.restoring = false }
                 }
             } else {
                 ScrollView {

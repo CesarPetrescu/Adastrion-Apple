@@ -33,6 +33,9 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     private(set) static var owner: SignIn?
     /// Rises at each sign-out, so a file still being copied for the session before lands nowhere.
     private(set) static var generation = 0
+    /// A saved sign-in is still being opened (launch, or Retry after it stalled): a file opened meanwhile is its.
+    /// Off once that ends, and when the person picks "Sign in again"; then a file opened signed out is unowned and asks.
+    static var restoring = true
     /// A new chat made for a drop whose manifest could not record it: the drop waits until it can, rather than make another.
     static var unsaved: [UUID: SharedDrop] = [:]
     private static let ownerKey = "handoff-owner"
@@ -101,12 +104,14 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     /// being restored, as it opened (`SignIn.opener`); with none, the next sign-in is asked. Checked and copied off
     /// the main thread; a sign-out meanwhile drops it.
     func open(file url: URL) {
-        let signedIn = Self.owner, saved = UserDefaults.standard.string(forKey:Self.ownerKey), generation = Self.generation
+        let signedIn = Self.owner, saved = UserDefaults.standard.string(forKey:Self.ownerKey), generation = Self.generation,
+            restoring = Self.restoring
         Task {
             // The Keychain blocks its thread. Its credentials stay only while a sign-in is saved or being restored.
             let owner: SignIn?
             if let signedIn { owner = signedIn }
-            else { owner = await Task.detached { SignIn.opener(signedIn:nil,saved:saved,keptClient:(try? Vault.read())?.client) }.value }
+            else if restoring { owner = await Task.detached { SignIn.opener(signedIn:nil,saved:saved,keptClient:(try? Vault.read())?.client) }.value }
+            else { owner = nil }
             do {
                 let drop = try await Task.detached { try Handoff.copy(url,owner:owner) }.value
                 guard Self.generation == generation else { Self.box.remove(drop); return }

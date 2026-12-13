@@ -22,6 +22,8 @@ public struct AlertLedger: Codable, Equatable {
     /// one opened later is another question and alerts.
     /// No migration: build 8 (an array here) was never installed on a device; the phone went from build 7.
     private var asked: [String: Date] = [:]
+    /// When the last background check requested the chat list.
+    private var checked: Date?
     public init(owner: SignIn) { self.owner = owner }
 
     /// The server's own rule for pushes: your top-level chats, not workers or task sessions.
@@ -68,6 +70,7 @@ public struct AlertLedger: Codable, Equatable {
             }
         }
         chats = keys
+        checked = now
         asked = asked.filter { waiting.contains($0.key) }
         guard let items else { return alerts }
         let alerted = Set(alerts.compactMap(\.chat))
@@ -99,8 +102,15 @@ public struct AlertLedger: Codable, Equatable {
     /// What the app showed as it left the screen counts as seen. Each chat it showed is recorded as it is now, so
     /// an error it recovered from alerts again if it fails again. Chats it didn't show keep what was known, so a
     /// list that hadn't loaded yet forgets nothing.
-    public mutating func saw(chats list: [Record], at now: Date = Date()) {
+    /// A row last updated before the last background check (a list loaded earlier, shown offline) is older than what
+    /// that check saw, so it changes nothing.
+    /// ponytail: compares the server's updatedAt with this device's clock; a skew of a few seconds can keep a key a moment too long.
+    public mutating func saw(chats rows: [Record], at now: Date = Date()) {
         guard let before = chats else { return }
+        let list = rows.filter { row in
+            guard let checked, let updated = ISOTime.date(row.text("updatedAt")) else { return true }
+            return updated > checked
+        }
         let shown = Set(list.map(\.id))
         var known = before.filter { !shown.contains(String($0.prefix { $0 != ":" })) }
         for chat in list {

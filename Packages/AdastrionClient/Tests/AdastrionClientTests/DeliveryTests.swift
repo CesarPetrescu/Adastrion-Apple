@@ -137,6 +137,12 @@ final class PendingDraftTests: XCTestCase {
         d.refused()
         XCTAssertTrue(d.conflict)
         XCTAssertEqual([d.key, d.text, d.heldText], [key, "X", "Y"])
+        // A relaunch keeps the refusal: Send stays off until Send as new.
+        let origin = try Origin("https://example.invalid")
+        let restored = try XCTUnwrap(DraftSnapshot(origin:origin, user:"u", client:"p", drafts:["c":d])
+            .restore(origin:origin, user:"u", client:"p")?["c"])
+        XCTAssertTrue(restored.conflict)
+        XCTAssertEqual(restored.key, key)
         d.edit(revision:nil)
         XCTAssertFalse(d.conflict)
         XCTAssertNotEqual(d.key, key)
