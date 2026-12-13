@@ -266,7 +266,7 @@ struct AccountView: View {
                         Button { session.demo = true } label: {
                             Text("Explore offline demo").frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.borderless).accessibilityIdentifier("offline-demo")
                     }
                     .padding(28).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.top, 40)
                 }

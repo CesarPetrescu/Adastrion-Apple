@@ -129,15 +129,21 @@ final class AdastrionCodeUITests: XCTestCase {
     @MainActor func testRelaunchShowsContent() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        for arguments in [["--test-workspace"], []] {
+        // By identifier, and only once the new process is in front: a query that starts while the
+        // previous instance is still going away can miss content that is already on screen.
+        let passes: [([String], String, String?)] = [(["--test-workspace"], "open-chat-sample", nil), ([], "offline-demo", "Explore offline demo")]
+        for (arguments, id, label) in passes {
             app.launchArguments = arguments
-            let content = arguments.isEmpty ? app.buttons["Explore offline demo"] : app.descendants(matching:.any)["open-chat-sample"].firstMatch
             app.launch()
-            XCTAssertTrue(content.waitForExistence(timeout:20))
+            XCTAssertTrue(app.wait(for:.runningForeground, timeout:20), "running \(arguments)")
+            let content = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(content.waitForExistence(timeout:20), "content \(arguments)")
             app.terminate()
             app.launch()
+            XCTAssertTrue(app.wait(for:.runningForeground, timeout:20), "running after relaunch \(arguments)")
             XCTAssertTrue(content.waitForExistence(timeout:10), "content after relaunch \(arguments)")
             XCTAssertTrue(content.isHittable)
+            if let label { XCTAssertEqual(content.label, label) }
         }
         let image = XCTAttachment(screenshot:app.screenshot())
         image.name = "After relaunch"
