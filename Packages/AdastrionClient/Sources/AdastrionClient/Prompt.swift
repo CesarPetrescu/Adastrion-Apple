@@ -34,31 +34,82 @@ public struct PromptDraft {
     public var files: [DraftFile] = []
     public private(set) var revision: Int?
     public var followUp = false
+    /// The behaviour posted under `key` ("" for none) while Core has not confirmed it. Every retry,
+    /// even after a relaunch, repeats it: Core refuses a reused clientId with a different payload.
+    public private(set) var attempt: String?
+    /// Shared or generated content that arrived while this draft was being delivered. It never joins
+    /// the posted body: it becomes the next draft once Core accepts this one.
+    public private(set) var heldText = ""
+    public private(set) var heldFiles: [DraftFile] = []
     public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
+    public var holding: Bool { !heldText.isEmpty || !heldFiles.isEmpty }
     public init() {}
 
     /// Text controls can submit the same value again when their focus or enabled state changes.
     /// Keep a stable request ID until the draft actually changes.
     public mutating func updateText(_ value: String, revision: Int?) {
         guard value != text else { return }
-        edit(revision: revision)
-        text = value
+        edit(revision: revision) { $0.text = value }
     }
 
-    public mutating func edit(revision: Int?) {
+    /// A changed draft is a new message: new key, no attempt, and held content joins it.
+    public mutating func edit(revision: Int?, _ change: (inout PromptDraft) -> Void = { _ in }) {
         if empty { self.revision = revision }
         key = UUID().uuidString
+        change(&self)
+        attempt = nil
+        release()
     }
 
     public mutating func review(revision: Int?) {
+        edit(revision: revision)
         self.revision = revision
-        key = UUID().uuidString
     }
+
+    /// Adds shared or generated content. While this draft is being delivered (`pending`, or posted
+    /// and unconfirmed) it is held instead, so the posted body and its key stay as they were.
+    public mutating func add(_ value: String, files: [DraftFile] = [], replace: Bool = false, pending: Bool, revision: Int?) {
+        if pending || attempt != nil {
+            heldText = replace ? value : Self.join(heldText, value)
+            heldFiles += files
+        } else {
+            edit(revision: revision) { $0.text = replace ? value : Self.join($0.text, value); $0.files += files }
+        }
+    }
+
+    /// Records the body about to be posted under `key`.
+    public mutating func posting(_ body: [String: Any]) { attempt = body["behavior"] as? String ?? "" }
+
+    /// Core refused the attempt and saved nothing: the draft is open again, with held content added.
+    public mutating func refused() {
+        attempt = nil
+        release()
+    }
+
+    /// Held content joins the draft once nothing is pending.
+    public mutating func release() {
+        guard attempt == nil, holding else { return }
+        text = Self.join(text, heldText)
+        files += heldFiles
+        heldText = ""
+        heldFiles = []
+    }
+
+    /// The draft after Core accepted this one: what was held meanwhile, or nil.
+    public func next(revision: Int?) -> PromptDraft? {
+        guard holding else { return nil }
+        var draft = PromptDraft()
+        draft.add(heldText, files: heldFiles, pending: false, revision: revision)
+        return draft
+    }
+
+    private static func join(_ a: String, _ b: String) -> String { [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n") }
 
     public func body(for chat: Record, controller: Controller, device: Record?, running: Bool) throws -> [String: Any] {
         guard !empty else { throw CoreError("Type a message or add a photo.") }
         var body: [String: Any] = ["text": text, "clientId": key]
-        if running { body["behavior"] = followUp ? "followUp" : "steer" }
+        if let attempt { if !attempt.isEmpty { body["behavior"] = attempt } }
+        else if running { body["behavior"] = followUp ? "followUp" : "steer" }
         if chat.isCode {
             guard controller.supports(device), device?.id == chat.execution.text("deviceId"),
                   device?.flag("online") == true, !chat.archived else {
@@ -93,12 +144,15 @@ public struct PromptDraft {
 
 /// A session-scoped text snapshot. An attachment draft is excluded as a whole,
 /// since retrying the same request without its files would change the message.
+/// A posted draft keeps its attempt, so a send after a relaunch repeats the same payload.
 public struct DraftSnapshot: Codable, Sendable {
-    private struct Saved: Codable {
+    fileprivate struct Saved: Codable {
         let text: String
         let key: String
         let revision: Int?
         let followUp: Bool
+        var attempt: String?
+        var held: String?
     }
     private let origin: String
     private let user: String
@@ -111,7 +165,8 @@ public struct DraftSnapshot: Codable, Sendable {
         self.client = client
         entries = drafts.compactMapValues { draft in
             guard !draft.empty, draft.files.isEmpty else { return nil }
-            return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp)
+            return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp,
+                         attempt:draft.attempt,held:draft.heldText.isEmpty ? nil : draft.heldText)
         }
     }
 
@@ -120,17 +175,19 @@ public struct DraftSnapshot: Codable, Sendable {
               !user.isEmpty, !client.isEmpty else { return nil }
         return entries.compactMapValues { saved in
             guard UUID(uuidString:saved.key) != nil else { return nil }
-            return PromptDraft(restoring:saved.text,key:saved.key,revision:saved.revision,followUp:saved.followUp)
+            return PromptDraft(restoring:saved)
         }
     }
 }
 
 private extension PromptDraft {
-    init(restoring text: String,key: String,revision: Int?,followUp: Bool) {
+    init(restoring saved: DraftSnapshot.Saved) {
         self.init()
-        self.text = text
-        self.key = key
-        self.revision = revision
-        self.followUp = followUp
+        text = saved.text
+        key = saved.key
+        revision = saved.revision
+        followUp = saved.followUp
+        attempt = saved.attempt
+        heldText = saved.held ?? ""
     }
 }

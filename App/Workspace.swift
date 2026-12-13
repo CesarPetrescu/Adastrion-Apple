@@ -176,8 +176,11 @@ final class Workspace {
             self.projects = projects.records("projects")
             self.models = models.records("models")
             defaults = models.object("defaults")
-            chats = rows.records("chats").filter { !$0.id.isEmpty }
-            if let id = selected, current == nil { remove(id) }
+            let listed = rows.records("chats").filter { !$0.id.isEmpty }
+            // A list read can predate a chat opened meanwhile: only Core's answer for that chat removes it and its draft.
+            let unlisted = chats.filter { chat in (chat.id == selected || drafts[chat.id] != nil) && !listed.contains { $0.id == chat.id } }
+            chats = listed + unlisted
+            for chat in unlisted { Task { await confirm(chat.id) } }
             let gate = try await api.call("/api/code/status")
             guard request == reloadID else { return }
             codeEnabled = gate.flag("enabled")
@@ -201,6 +204,14 @@ final class Workspace {
                 report(error)
             }
         }
+    }
+
+    /// Drops a chat and its draft only once Core says it is gone or no longer shared.
+    private func confirm(_ id: String) async {
+        do {
+            let chat = try await api.call("/api/chats/\(id)", query: ["limit":"1"]).object("chat")
+            if chats.contains(where: { $0.id == id }) { update(chat) }
+        } catch { if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) } }
     }
 
     func search() async {
@@ -227,6 +238,7 @@ final class Workspace {
         if noticeChat == id { noticeChat = nil; notice = nil }
         if selected == id { selected = nil; timeline = Transcript() }
         drafts[id] = nil
+        outbox.forget(id)
         flushDrafts()
         chats.removeAll { $0.id == id }
     }
@@ -429,10 +441,14 @@ final class Workspace {
     private(set) var composerEpoch: [String:Int] = [:]
 
     func edit(_ chat: Record, _ operation: (inout PromptDraft) -> Void) {
-        var draft = drafts[chat.id] ?? PromptDraft()
-        draft.edit(revision: chat.execution.number("controllerRevision"))
-        operation(&draft)
-        drafts[chat.id] = draft
+        drafts[chat.id, default: PromptDraft()].edit(revision: chat.execution.number("controllerRevision"), operation)
+    }
+
+    /// Shared or generated content for a chat's composer. While a message is being delivered it waits,
+    /// never joining the posted body, and becomes the next draft once Core accepts that message.
+    func queueDraft(_ chat: Record, text: String, files: [DraftFile] = [], replace: Bool = false) {
+        drafts[chat.id, default: PromptDraft()].add(text, files: files, replace: replace,
+            pending: sending.contains(chat.id), revision: chat.execution.number("controllerRevision"))
     }
 
     func send(_ chat: Record) async {
@@ -440,7 +456,10 @@ final class Workspace {
         guard var draft = drafts[id], !draft.empty, !sending.contains(id), canControl(chat) else { return }
         flushDrafts()
         sending.insert(id)
-        defer { sending.remove(id) }
+        defer {
+            sending.remove(id)
+            if drafts[id]?.holding == true { drafts[id]?.release() }
+        }
         let running = timeline.running
         let key = draft.key
         var posted = false
@@ -452,7 +471,7 @@ final class Workspace {
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
                 guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
-                if drafts[id]?.key == key { drafts[id] = draft }
+                if drafts[id]?.key == key { drafts[id]?.files[i].uploadedName = draft.files[i].uploadedName }
             }
             guard let latest = chats.first(where: { $0.id == id }), drafts[id]?.key == key else { return }
             guard latest.isCode == chat.isCode, !latest.managed, canControl(latest) else {
@@ -461,21 +480,33 @@ final class Workspace {
             let body = try outbox.body(id, key: key) {
                 try draft.body(for: latest, controller: controller, device: device(latest), running: running)
             }
+            drafts[id]?.posting(body)
+            flushDrafts()
             posted = true
             let result = try await api.call("/api/chats/\(id)/prompt", "POST", body)
             guard result.flag("ok") else { throw CoreError("Delivery is uncertain. Retry the unchanged draft.") }
             outbox.settle(id, key: key, error: nil)
             if drafts[id]?.key == key {
                 composerEpoch[id, default: 0] += 1
-                drafts.removeValue(forKey: id)
+                drafts[id] = drafts[id]?.next(revision: chats.first { $0.id == id }?.execution.number("controllerRevision"))
                 flushDrafts()
             }
             if selected == id { status = ""; reconcile(id) }
         } catch {
             if posted, outbox.settle(id, key: key, error: error) {
                 if selected == id { status = "Connection lost while sending. It will be retried once you are back online." }
+                // A healthy socket has no reason to reconnect, so retry a few times without one.
+                if let delay = outbox.backoff(id, key: key) {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(delay))
+                        guard let self, connected, outbox.pending[id] == key, drafts[id]?.key == key,
+                              let chat = chats.first(where: { $0.id == id }) else { return }
+                        await send(chat)
+                    }
+                }
                 return
             }
+            if posted, drafts[id]?.key == key { drafts[id]?.refused() }
             report(error)
             if (error as? CoreError)?.code.hasPrefix("controller_") == true { reconcile(id) }
         }

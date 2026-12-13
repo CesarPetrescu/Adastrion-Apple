@@ -15,6 +15,7 @@ struct ConversationView: View {
     @State private var matchID: String?
     @State private var follow = true
     @State private var preview: DraftFile?
+    @State private var choice: String?
     private var draft: PromptDraft { workspace.drafts[chat.id] ?? PromptDraft() }
     private var execution: Record { chat.execution }
     private var holder: Record { execution.object("controller") }
@@ -98,6 +99,11 @@ struct ConversationView: View {
             .frame(width:500,height:470)
             #endif
         }
+        .confirmationDialog("Use this choice?",isPresented:Binding(get:{choice != nil},set:{ if !$0 { choice = nil } }),presenting:choice) { value in
+            Button("Append") { workspace.queueDraft(chat,text:value) }
+            Button("Replace") { workspace.queueDraft(chat,text:value,replace:true) }
+            Button("Cancel",role:.cancel) {}
+        } message: { value in Text(value) }
         .sheet(item:$preview) { item in
             VStack {
                 ImagePreview(data:item.data)
@@ -107,6 +113,14 @@ struct ConversationView: View {
             .frame(width:600,height:500)
             #endif
         }
+    }
+
+    /// A generated choice fills an empty composer and asks before changing typed text. While a message is
+    /// being delivered it waits for the next draft (`queueDraft`), so the pending message keeps its client id.
+    private func choose(_ value: String) {
+        if workspace.sending.contains(chat.id) || draft.attempt != nil || draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            workspace.queueDraft(chat,text:value)
+        } else { choice = value }
     }
 
     private var readOnlyReason: String {
@@ -154,7 +168,7 @@ struct ConversationView: View {
                             description:Text(chat.text("model")))
                     }
                     ForEach(posts) { post in
-                        PostView(api:workspace.api,post:post) { workspace.typeMessage($0,in:chat,editor:workspace.composerEpoch[chat.id, default:0]) }
+                        PostView(api:workspace.api,post:post) { choose($0) }
                             .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
                             .id(post.id)
                     }
@@ -254,6 +268,11 @@ struct ConversationView: View {
                     .disabled(draft.empty || stale || !workspace.connected)
             }
             if workspace.sending.contains(chat.id) { ProgressView("Sending…").controlSize(.small) }
+            else if draft.attempt != nil { Text("Not confirmed yet. Send retries it; editing makes it a new message.").font(.caption).foregroundStyle(.secondary) }
+            if draft.holding {
+                Label("Added after this message is delivered: " + (draft.heldText.isEmpty ? "shared files" : draft.heldText),systemImage:"tray")
+                    .font(.caption).lineLimit(2).foregroundStyle(.secondary)
+            }
         }
         .disabled(workspace.sending.contains(chat.id))
         .frame(maxWidth:780).padding(12)

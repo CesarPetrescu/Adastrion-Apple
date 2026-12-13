@@ -4,7 +4,7 @@ import Foundation
 /// Prompts whose delivery is unknown, by chat. Core recognises a resend by its clientId and payload,
 /// so a retry posts the stored body unchanged, even after the run state (steer or follow-up) moved on.
 public struct Outbox {
-    private var sent: [String: (key: String, body: [String: Any])] = [:]
+    private var sent: [String: (key: String, body: [String: Any], tries: Int)] = [:]
     public init() {}
 
     /// Chat → draft key of each send still owed a retry.
@@ -14,9 +14,20 @@ public struct Outbox {
     public mutating func body(_ chat: String, key: String, build: () throws -> [String: Any]) rethrows -> [String: Any] {
         if let entry = sent[chat], entry.key == key { return entry.body }
         let body = try build()
-        sent[chat] = (key, body)
+        sent[chat] = (key, body, 0)
         return body
     }
+
+    /// Seconds before an uncertain send retries by itself (2, 4, 8), or nil once those are spent.
+    /// A reconnect still retries it after that.
+    public mutating func backoff(_ chat: String, key: String) -> Int? {
+        guard let entry = sent[chat], entry.key == key, entry.tries < 3 else { return nil }
+        sent[chat]?.tries += 1
+        return 2 << entry.tries
+    }
+
+    /// Drops the attempt of a chat that is gone.
+    public mutating func forget(_ chat: String) { sent[chat] = nil }
 
     /// Forgets the attempt unless its outcome is unknown. True while a retry is owed.
     @discardableResult
