@@ -69,8 +69,8 @@ final class HardeningTests: XCTestCase {
         try JSONEncoder().encode(meta).write(to: d.appendingPathComponent("meta.json"))
     }
 
-    func until(_ what: String, _ check: @escaping () -> Bool) async {
-        for _ in 0..<500 { if check() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
+    func until(_ what: String, seconds: Int = 5, _ check: @escaping () -> Bool) async {
+        for _ in 0..<(seconds * 100) { if check() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
         XCTFail("timed out waiting for \(what)")
     }
 
@@ -350,7 +350,8 @@ final class HardeningTests: XCTestCase {
             try p.run()
             return p
         }
-        let marked = try sleeper([Sweep.variable: marker]), hidden = try sleeper([:])
+        let other = id()
+        let marked = try sleeper([Sweep.variable: marker]), older = try sleeper([Sweep.variable: other]), hidden = try sleeper([:])
         defer { hidden.terminate() }
         await until("the marked process") { !Sweep.marked(marker).pids.isEmpty }
         let unreadable = hidden.processIdentifier
@@ -362,15 +363,38 @@ final class HardeningTests: XCTestCase {
         let f = folder(try dir("project")), chat = id()
         try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1"))
         let (host, sent) = try await makeHost([f])
-        host.queue.sync { host.sessions[chat]!.unresolved = marker }
+        // two earlier engines left unresolved: each is looked at again
+        host.queue.sync { host.sessions[chat]!.unresolved = [marker, other] }
         host.queue.sync { host.handle(["type": "stop", "chatId": chat, "generation": 0, "requestKey": "k1"]) }
-        await until("the stop's answer") { sent.first { $0["type"] as? String == "stop.ack" } != nil }
+        await until("the stop's answer", seconds: 15) { sent.first { $0["type"] as? String == "stop.ack" } != nil }
         XCTAssertEqual(sent.first { $0["type"] as? String == "stop.ack" }?["confirmed"] as? Bool, false)
-        marked.waitUntilExit()
-        XCTAssertEqual(marked.terminationReason, .uncaughtSignal) // the match it found was killed
-        XCTAssertEqual(host.queue.sync { host.sessions[chat]!.unresolved }, marker)
+        marked.waitUntilExit(); older.waitUntilExit()
+        XCTAssertEqual([marked.terminationReason, older.terminationReason], [.uncaughtSignal, .uncaughtSignal]) // the matches it found were killed
+        XCTAssertEqual(host.queue.sync { host.sessions[chat]!.unresolved }, [marker, other])
         let clean = await host.shutdown()
         XCTAssertFalse(clean)
+    }
+
+    /// verify3 #1: a line still queued for Pi when its folder's access ends never reaches Pi (its call is answered
+    /// here), and one Pi stopped reading in the middle of is reported, so that Pi is ended.
+    func testRevokedInputNeverReachesPi() throws {
+        signal(SIGPIPE, SIG_IGN)
+        let pipe = Pipe()
+        let input = PiInput(pipe.fileHandleForWriting)
+        let big = Data(repeating: 0x61, count: 1 << 20) + Data([0x0a]) // more than a pipe holds: Pi stops reading in it
+        input.write(big)
+        let dropped = expectation(description: "the queued prompt dropped")
+        input.write(Data("{\"type\":\"prompt\"}\n".utf8)) { dropped.fulfill() }
+        var ready = pollfd(fd: pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&ready, 1, 5000), 1) // the big line is being written
+        XCTAssertTrue(input.drop())
+        // Pi reads again: it gets the rest of that line and nothing after it
+        var got = 0
+        while got < big.count { let d = pipe.fileHandleForReading.readData(ofLength: big.count - got); if d.isEmpty { break }; got += d.count }
+        XCTAssertEqual(got, big.count)
+        wait(for: [dropped], timeout: 5)
+        XCTAssertEqual(poll(&ready, 1, 200), 0)
+        XCTAssertFalse(input.drop()) // nothing is being written now
     }
 
     /// H7: one process per host folder; a second one refuses to write and says why.
