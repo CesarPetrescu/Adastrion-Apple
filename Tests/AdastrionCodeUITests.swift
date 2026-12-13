@@ -251,15 +251,36 @@ final class AdastrionCodeUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         let suggestion = app.buttons["suggest-test"]
+        // The demo answers synchronously, but a loaded simulator can apply a tap seconds late (CI 49083552703:
+        // ~8 s for the patch). Each step waits for the app's own state instead of a fixed delay.
         #if os(macOS)
         patch.click()
-        suggestion.click()
         #else
         patch.tap()
-        if !suggestion.isHittable { app.swipeUp() }
-        suggestion.tap()
         #endif
+        XCTAssertTrue(wait(patch, "value == 'Collapsed'", timeout: 20))
+        #if os(iOS)
+        if !suggestion.isHittable { app.swipeUp() }
+        #endif
+        XCTAssertTrue(wait(suggestion, "isHittable == true", timeout: 10))
+        func suggest() {
+            #if os(macOS)
+            suggestion.click()
+            #else
+            suggestion.tap()
+            #endif
+        }
         let response = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "1,500 meters", "1,500 meters"))
-        XCTAssertTrue(response.firstMatch.waitForExistence(timeout: 5))
+        suggest()
+        // A tap the simulator dropped leaves the button in place; tap once more. The button goes away with the
+        // first send, so a late first tap cannot send twice: the single reply below proves it.
+        if !response.firstMatch.waitForExistence(timeout: 20), suggestion.exists, suggestion.isEnabled { suggest() }
+        XCTAssertTrue(response.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(response.count, 1)
+        XCTAssertFalse(suggestion.exists)
+    }
+
+    private func wait(_ element: XCUIElement, _ state: String, timeout: TimeInterval) -> Bool {
+        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: state), object: element)], timeout: timeout) == .completed
     }
 }
