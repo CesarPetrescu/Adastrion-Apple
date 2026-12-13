@@ -60,28 +60,15 @@ struct CoworkerAccess: View {
                 Spacer()
                 if line.fields["applies"] as? Bool == false { Text("Not available").font(.caption).foregroundStyle(.secondary) }
                 else {
-                    Menu(line.text("label",value(permission,line.text("setting")))) {
-                        let choices = options(permission)
-                        ForEach(choices.indices,id:\.self) { i in Button(choices[i].0) { choose(line,choices[i].1) } }
+                    let choices = AccessChoice.coworker(line)
+                    Menu(line.text("label",choices.first { $0.choice.policy == line.text("setting") && ($0.choice.until ?? "forever") == "forever" }?.label
+                                   ?? TaskWords.words(line.text("setting")))) {
+                        ForEach(choices.indices,id:\.self) { i in Button(choices[i].label) { choose(line,choices[i].choice) } }
                     }.accessibilityIdentifier("access-" + permission)
                 }
             }
             if !line.text("because").isEmpty { Text(line.text("because")).font(.caption).foregroundStyle(.secondary) }
         }
-    }
-
-    private func value(_ permission: String, _ setting: String) -> String {
-        options(permission).first { $0.1.policy == setting && ($0.1.until ?? "forever") == "forever" }?.0 ?? TaskWords.words(setting)
-    }
-
-    private func options(_ permission: String) -> [(String,AccessChoice)] {
-        let words: [String] = switch permission {
-        case "decide": ["Wait for me","Decide for 1 hour","Decide today","Always decide and tell me","Don't allow"]
-        case "save_files": ["Ask before saving","Save without review for 1 hour","Save without review today","Always save without review","Don't save files"]
-        default: ["Ask every time","Allow for 1 hour","Allow today","Allow always","Don't allow"]
-        }
-        return [(words[0],AccessChoice("ask")),(words[1],AccessChoice("allow",until:"hour")),(words[2],AccessChoice("allow",until:"today")),
-                (words[3],AccessChoice("allow",until:"forever")),(words[4],AccessChoice("deny")),("Use the default",AccessChoice("inherit"))]
     }
 
     private func choose(_ line: Record, _ choice: AccessChoice) {

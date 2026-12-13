@@ -36,6 +36,16 @@ public enum Recurrence: Hashable {
     }
 }
 
+/// Core's timestamps: ISO 8601, with fractional seconds (Core's own) or without.
+public enum ISOTime {
+    public static func date(_ text: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        if let date = format.date(from: text) { return date }
+        format.formatOptions.insert(.withFractionalSeconds)
+        return format.date(from: text)
+    }
+}
+
 /// A new or changed automation: one form, one Save (POST /api/automations, PUT /api/automations/:id).
 public struct AutomationForm {
     public var name = ""
@@ -44,14 +54,17 @@ public struct AutomationForm {
     public var kind = "cron"
     public var prompt = ""
     public var cron = "0 9 * * 1-5"
-    public var runAt = Date().addingTimeInterval(3600)
+    /// nil: a saved time that could not be read; Save then asks for one.
+    public var runAt: Date? = Date().addingTimeInterval(3600)
     public var timeZone = TimeZone.current.identifier
     public var enabled = true
+    /// The zone the time is chosen in (nil: not a zone this device knows).
+    public var zone: TimeZone? { TimeZone(identifier: timeZone.trimmingCharacters(in: .whitespaces)) }
     public init() {}
     public init(_ job: Record) {
         name = job.text("name"); chatId = job.text("chatId"); kind = job.text("kind", "cron"); prompt = job.text("prompt")
         cron = job.text("cron", cron); timeZone = job.text("timeZone", timeZone); enabled = job.flag("enabled")
-        if let at = ISO8601DateFormatter().date(from: job.text("runAt")) { runAt = at }
+        runAt = kind == "once" ? ISOTime.date(job.text("runAt")) : runAt
     }
 
     public func change(editing job: Record? = nil) throws -> Change {
@@ -60,14 +73,19 @@ public struct AutomationForm {
             throw CoreError("Name the automation and choose its chat.")
         }
         guard kind == "webhook" || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CoreError("Enter the prompt to send.") }
-        var body: [String: Any] = ["name": title, "chatId": chatId, "kind": kind, "prompt": prompt, "timeZone": timeZone, "enabled": enabled]
+        guard let zone else { throw CoreError("Enter a time zone such as Europe/Bucharest.") }
+        var body: [String: Any] = ["name": title, "chatId": chatId, "kind": kind, "prompt": prompt, "timeZone": zone.identifier, "enabled": enabled]
         if kind == "cron" {
             guard cron.split(separator: " ").count == 5 else { throw CoreError("Enter a cron expression: minute, hour, day of month, month, day of week.") }
             body["cron"] = cron
         }
         if kind == "once" {
-            guard job != nil || runAt > Date() else { throw CoreError("Choose a future time.") }
-            body["runAt"] = ISO8601DateFormatter().string(from: runAt)
+            guard let runAt else { throw CoreError("Its saved time could not be read. Choose when it runs.") }
+            // an edit that leaves the time alone sends the saved instant exactly as Core gave it
+            if let job, ISOTime.date(job.text("runAt")) == runAt { body["runAt"] = job.text("runAt") } else {
+                guard runAt > Date() else { throw CoreError("Choose a future time.") }
+                body["runAt"] = ISO8601DateFormatter().string(from: runAt)
+            }
         }
         guard let job else { return Change("/api/automations", "POST", body) }
         guard UUID(uuidString: job.id) != nil, job.flag("canManage") else { throw CoreError("Only its creator or the project owner changes it.") }

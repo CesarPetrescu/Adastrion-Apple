@@ -8,6 +8,8 @@ struct CoworkerEditor: View {
     let id: String?
     @Environment(\.dismiss) private var dismiss
     @State private var agent: Record?
+    /// The record the form was filled from: its revision fences Save until a save or Discard my edits.
+    @State private var base: Record?
     @State private var form = CoworkerForm()
     @State private var sharing = Record()
     @State private var problem: String?
@@ -16,6 +18,7 @@ struct CoworkerEditor: View {
     @State private var keepHomes = true
     @State private var created: String?
     private var creating: Bool { id == nil }
+    private var dirty: Bool { base.map { CoworkerForm($0) != form } ?? false }
     private var manager: Bool { creating || agent?.flag("canManage") == true }
     private var owned: [Record] { workspace.projects.filter { $0.text("role") == "owner" } }
     private var levels: [String] {
@@ -27,6 +30,13 @@ struct CoworkerEditor: View {
             Problem(text:problem)
             if let created { Section { Label("\(created) was created",systemImage:"checkmark.circle") } }
             if let agent { about(agent) }
+            if let agent, let base, dirty, agent.number("revision") != base.number("revision") {
+                Section {
+                    Text("This coworker changed elsewhere since you started editing. Save is refused until you start again from the current settings.")
+                        .foregroundStyle(.orange)
+                    Button("Discard my edits",role:.destructive) { adopt(agent,force:true) }
+                }
+            }
             if manager && (creating || agent != nil) { settings }
             if let agent, agent.flag("canManage") { manage(agent) }
         }
@@ -84,7 +94,7 @@ struct CoworkerEditor: View {
             }
             Button(creating ? "Add coworker" : "Save") { save() }
                 .disabled(form.name.trimmingCharacters(in:.whitespaces).isEmpty || form.model.isEmpty ||
-                          (!creating && agent.map { CoworkerForm($0) == form } ?? true))
+                          (!creating && !dirty))
                 .accessibilityIdentifier("coworker-save")
         }
     }
@@ -127,8 +137,7 @@ struct CoworkerEditor: View {
         do {
             let next = try await workspace.api.call("/api/agents/\(id)").object("agent")
             guard next.id == id else { throw CoreError("This coworker is not available.") }
-            if agent == nil || agent.map({ CoworkerForm($0) == form }) == true { form = CoworkerForm(next) }
-            agent = next
+            adopt(next)
             problem = nil
             sharing = (try? await workspace.api.call("/api/agents/sharing","POST",["profileId":id]).object("sharing")) ?? Record(["personal":false])
         } catch { problem = error.localizedDescription }
@@ -137,8 +146,9 @@ struct CoworkerEditor: View {
     private func save() {
         run {
             if let agent {
-                let saved = try await form.save(agent).send(using:workspace.api).object("agent")
-                if !saved.id.isEmpty { self.agent = saved; form = CoworkerForm(saved) }
+                // fenced on the revision the form was filled from, never the newest one read since
+                let saved = try await form.save(base ?? agent).send(using:workspace.api).object("agent")
+                if !saved.id.isEmpty { adopt(saved,force:true) } else { await load() }
             } else {
                 let made = try await form.create().send(using:workspace.api).object("agent")
                 guard !made.id.isEmpty else { throw CoreError("The coworker could not be confirmed. Save again without changes.") }
@@ -152,8 +162,14 @@ struct CoworkerEditor: View {
     private func perform(_ action: CoworkerAction, _ agent: Record) {
         run {
             let result = try await action.change(for:agent).send(using:workspace.api).object("agent")
-            if result.id == agent.id { self.agent = result } else { await load() }
+            if result.id == agent.id { adopt(result) } else { await load() }
         }
+    }
+
+    /// The newest record for About; the form and its base follow it only while the form is unchanged (or on Discard).
+    private func adopt(_ next: Record, force: Bool = false) {
+        if force || !dirty { base = next; form = CoworkerForm(next) }
+        agent = next
     }
 
     private func prepareDelete(_ agent: Record) {

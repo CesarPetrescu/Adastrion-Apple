@@ -64,6 +64,8 @@ struct AutomationDetail: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var deleting = false
+    /// The webhook whose token "New token" would replace, as it was when tapped.
+    @State private var rotating: Record?
     private var current: Record { job ?? initial }
 
     static func state(_ job: Record) -> String {
@@ -72,7 +74,11 @@ struct AutomationDetail: View {
     static func schedule(_ job: Record) -> String {
         switch job.text("kind") {
         case "webhook": "Webhook"
-        case "once": "Once · " + job.text("runAt")
+        case "once": "Once · " + (ISOTime.date(job.text("runAt")).map { at in
+            var style = Date.FormatStyle(date:.abbreviated,time:.shortened)
+            style.timeZone = TimeZone(identifier:job.text("timeZone")) ?? .current
+            return at.formatted(style) + " · " + job.text("timeZone").replacingOccurrences(of:"_",with:" ")
+        } ?? job.text("runAt"))
         default: job.text("cron") + " · " + job.text("timeZone").replacingOccurrences(of:"_",with:" ")
         }
     }
@@ -108,7 +114,7 @@ struct AutomationDetail: View {
             if current.text("kind") == "webhook" {
                 Section("Webhook") {
                     Text(verbatim:url).font(.caption.monospaced()).textSelection(.enabled)
-                    if current.flag("canManage") { Button("New token") { act(.newToken) } }
+                    if current.flag("canManage") { Button("New token…") { rotating = current } }
                     Text("Shown once when it is made. A new one stops the old one.").font(.caption)
                 }
             }
@@ -141,6 +147,11 @@ struct AutomationDetail: View {
             Button("Delete",role:.destructive) { act(.delete) }
             Button("Cancel",role:.cancel) {}
         } message: { Text("Future triggers and queued prompts are removed. A prompt already running carries on in its chat.") }
+        .confirmationDialog("Replace the token of “\(rotating?.text("name") ?? "")”?",isPresented:Binding(get:{rotating != nil},set:{ if !$0 { rotating = nil } }),
+                            titleVisibility:.visible,presenting:rotating) { hook in
+            Button("Replace token",role:.destructive) { act(.newToken,hook) }
+            Button("Cancel",role:.cancel) {}
+        } message: { _ in Text("The current token stops working at once. Apps that call this webhook fail until you give them the new one, shown once.") }
     }
 
     private var url: String { workspace.api.origin.url.absoluteString + "/api/webhooks/" + current.id }
@@ -154,12 +165,12 @@ struct AutomationDetail: View {
         } catch { problem = error.localizedDescription }
     }
 
-    private func act(_ action: AutomationAction) {
+    private func act(_ action: AutomationAction, _ target: Record? = nil) {
         busy = true
         Task {
             defer { busy = false }
             do {
-                let result = try await action.change(for:current).send(using:workspace.api)
+                let result = try await action.change(for:target ?? current).send(using:workspace.api)
                 if case .delete = action { dismiss(); return }
                 if case .newToken = action { token = result.text("token") }
                 await load()
@@ -237,8 +248,12 @@ struct AutomationEditor: View {
                 }
             } else if form.kind == "once" {
                 Section {
-                    DatePicker("Run at",selection:$form.runAt)
+                    if let zone = form.zone {
+                        DatePicker("Run at",selection:Binding(get:{ form.runAt ?? Date() },set:{ form.runAt = $0 })).environment(\.timeZone,zone)
+                        if form.runAt == nil { Text("Its saved time could not be read. Choose when it runs.").font(.caption).foregroundStyle(.orange) }
+                    } else { Text("Enter a time zone this device knows, such as Europe/Bucharest, to choose the time.").font(.caption).foregroundStyle(.orange) }
                     TextField("Time zone",text:$form.timeZone)
+                    Text("The time is in this zone.").font(.caption)
                 }
             } else {
                 Text("Save to get its URL and a token, shown once. A request’s text replaces the saved prompt.").font(.caption)

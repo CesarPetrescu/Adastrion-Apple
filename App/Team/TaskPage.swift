@@ -34,6 +34,8 @@ enum TaskWords {
         let line = t.text("objective").split(separator:"\n").first.map(String.init) ?? "Task"
         return t.text("title",line.count > 80 ? String(line.prefix(79)) + "…" : line)
     }
+    /// A Reach task's proposed posts wait on the person (each its own card, decided with its post id).
+    static func needsPostReview(_ t: Record) -> Bool { t.text("state") == "waiting" && ["consent","human_control"].contains(t.text("reason")) }
     static func ended(_ t: Record) -> Bool { ["completed","failed","cancelled"].contains(t.text("state")) }
     static func resumable(_ t: Record) -> Bool {
         let s = t.text("state"), r = t.text("reason")
@@ -83,8 +85,10 @@ struct TaskPage: View {
     @State private var busy = false
     @State private var message = ""
     @State private var key = UUID().uuidString
-    @State private var pending: WorkAction?
+    /// A control waiting for its confirmation, with the task (id and revision) it was asked about.
+    @State private var pending: (action: WorkAction, task: Record)?
     @State private var question = ""
+    @State private var consequence = ""
     @State private var inspect: Record?
     @State private var skill: String?
     private var task: Record { detail.object("task") }
@@ -109,10 +113,10 @@ struct TaskPage: View {
         .disabled(busy)
         .task { await load() }.refreshable { await load() }
         .onChange(of:message) { key = UUID().uuidString }
-        .confirmationDialog(question,isPresented:Binding(get:{pending != nil},set:{ if !$0 { pending = nil } }),titleVisibility:.visible,presenting:pending) { action in
-            Button("Confirm") { control(action) }
+        .confirmationDialog(question,isPresented:Binding(get:{pending != nil},set:{ if !$0 { pending = nil } }),titleVisibility:.visible,presenting:pending) { ask in
+            if case .stop = ask.action { Button("Stop task",role:.destructive) { apply(ask.action,ask.task) } } else { Button("Confirm") { apply(ask.action,ask.task) } }
             Button("Cancel",role:.cancel) {}
-        }
+        } message: { _ in Text(consequence) }
         .sheet(item:$inspect) { chat in NavigationStack { FileInspector(workspace:workspace,chat:chat) } }
         .navigationDestination(item:$skill) { SkillReview(workspace:workspace,id:$0) }
     }
@@ -127,7 +131,12 @@ struct TaskPage: View {
             DisclosureGroup("Full instructions") { Text(task.text("objective")).textSelection(.enabled) }
             ForEach(task.strings("acceptance"),id:\.self) { Text("• " + $0).font(.callout).foregroundStyle(.secondary) }
         }
-        if task.text("state") == "waiting" && task.text("reason") == "consent" {
+        if !task.object("reachTarget").fields.isEmpty && TaskWords.needsPostReview(task) {
+            Section("Proposed posts") {
+                Text("Each post Atlas wants to send has its own card, with exactly what it sends and where. Review them on the web.").font(.callout)
+                NavigationLink("Review posts on the web") { WebPanel(workspace:workspace,page:.task(id)) }
+            }
+        } else if task.text("state") == "waiting" && task.text("reason") == "consent" {
             if let package = ConsentPackage(events:events) {
                 ConsentCard(workspace:workspace,task:task,package:package) { await load() }
             } else { Section { Text("Loading the package…").foregroundStyle(.secondary) } }
@@ -219,16 +228,19 @@ struct TaskPage: View {
             if task.text("destination") != "research" {
                 TextField("Message or new objective",text:$message,axis:.vertical).lineLimit(2...6)
                 Button("Send message") { apply(.message(message)) }.disabled(message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                Button("Redirect") { question = "Change the objective of this task?"; pending = .redirect(message) }
+                Button("Redirect") {
+                    ask(.redirect(message),"Change the objective of “\(TaskWords.title(task))”?","It works toward the new objective from here. What it already did stays.")
+                }
                     .disabled(message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
             if TaskWords.resumable(task) {
                 Button("Resume task") {
-                    question = "Resume this task? Review what already ran before continuing. A new attempt may repeat unfinished actions."
-                    pending = .resume
+                    ask(.resume,"Resume “\(TaskWords.title(task))”?","Review what already ran before continuing. A new attempt may repeat unfinished actions.")
                 }
             }
-            Button("Stop",role:.destructive) { question = "Stop this task?"; pending = .stop }
+            Button("Stop",role:.destructive) {
+                ask(.stop,"Stop “\(TaskWords.title(task))”?","It ends now and its unfinished steps don’t run. What it already did stays.")
+            }
         }
     }
 
@@ -236,23 +248,30 @@ struct TaskPage: View {
         do {
             let next = try await workspace.api.call("/api/agent-tasks/\(id)")
             guard next.object("task").id == id else { throw CoreError("This task is not available.") }
+            // every page through the task's newest event, then the task and its events shown together
+            let list = try await workspace.api.taskEvents(id)
             detail = next
-            events = try await workspace.api.call("/api/agent-tasks/\(id)/events",query:["after":"0"]).records("events")
+            events = list
             problem = nil
-            if let last = next.object("task").number("lastSeq"), last > (next.object("task").number("seenSeq") ?? 0) {
-                _ = try? await workspace.api.call("/api/agent-tasks/\(id)/seen","POST",["seq":last])
+            // seen: only as far as the events this page now shows
+            if let shown = list.last?.number("seq"), shown > (next.object("task").number("seenSeq") ?? 0) {
+                _ = try? await workspace.api.call("/api/agent-tasks/\(id)/seen","POST",["seq":shown])
             }
         } catch { problem = error.localizedDescription }
     }
 
-    private func control(_ action: WorkAction) { apply(action) }
+    private func ask(_ action: WorkAction, _ title: String, _ words: String) {
+        question = title
+        consequence = words
+        pending = (action,task)
+    }
 
-    private func apply(_ action: WorkAction) {
+    private func apply(_ action: WorkAction, _ target: Record? = nil) {
         busy = true
         Task {
             defer { busy = false }
             do {
-                _ = try await action.change(for:task,key:key).send(using:workspace.api)
+                _ = try await action.change(for:target ?? task,key:key).send(using:workspace.api)
                 key = UUID().uuidString
                 message = ""
                 await load()
@@ -273,7 +292,8 @@ struct TaskPage: View {
     }
 }
 
-/// The exact package a task would share, whole, and the decision about it.
+/// The exact package a task would share, whole, and the decision about it. A held follow-up message's card decides
+/// that one message only: the task keeps working either way, and Stop stays its own action.
 struct ConsentCard: View {
     let workspace: Workspace
     let task: Record
@@ -282,18 +302,23 @@ struct ConsentCard: View {
     @State private var key = UUID().uuidString
     @State private var busy = false
     @State private var problem: String?
-    @State private var confirmProject = false
+    /// A choice waiting for its confirmation, with the package it was offered on.
+    @State private var asking: (decision: Decision, package: ConsentPackage)?
     private var device: Bool { task.text("destination") == "device_code" }
+    private var held: Bool { package.message != nil }
     private var project: String { workspace.projects.first { $0.id == task.text("projectId") }?.text("name") ?? "the project" }
-    private var computer: String { workspace.devices.first { $0.id == task.object("target").text("deviceId") }?.text("name") ?? "the computer" }
-    private var folder: String { workspace.folders.first { $0.id == task.object("target").text("workspaceId") }?.text("name") ?? "the registered folder" }
+    private var deviceName: String? { workspace.devices.first { $0.id == task.object("target").text("deviceId") }?.text("name") }
+    private var folderName: String? { workspace.folders.first { $0.id == task.object("target").text("workspaceId") }?.text("name") }
+    private var computer: String { deviceName ?? "the computer" }
+    private var folder: String { folderName ?? "the registered folder" }
 
     var body: some View {
-        Section(device ? "Allow this task on \(computer)?" : "Send this task to \(project)?") {
+        Section(held ? "Send this message to the job on \(computer)?" : device ? "Allow this task on \(computer)?" : "Send this task to \(project)?") {
             Problem(text:problem)
-            Text(device ? "This task will run in \(folder) on \(computer). The context shown below goes to that computer."
+            Text(held ? "Atlas holds this one message until you decide. The task keeps working either way: declining drops only this message. To end the task, use Stop."
+                 : device ? "This task will run in \(folder) on \(computer). The context shown below goes to that computer."
                  : "Members of the project can see what this task sends there: exactly what is below, nothing else.").font(.callout)
-            if device && !package.pending.isEmpty {
+            if device && !held && !package.pending.isEmpty {
                 VStack(alignment:.leading,spacing:4) {
                     Text("Projects: " + package.pending.map { $0.text("name") }.joined(separator:", ")).bold()
                     Text("Atlas has read these projects. Their context may be included even when no files are attached.").font(.caption)
@@ -311,25 +336,44 @@ struct ConsentCard: View {
                 }
             }
             Text("Package " + String(package.digest.prefix(12))).font(.caption2.monospaced()).foregroundStyle(.secondary)
-            Button(device ? "Allow this task once" : "Send this task") { decide(.allow) }.accessibilityIdentifier("consent-allow")
-            if Decision.alwaysProject(revision:0).offered(for:task,package:package) {
-                Button("Always allow for this project") { confirmProject = true }
+            if held {
+                Button("Send message") { decide(.allow,package) }.accessibilityIdentifier("consent-allow")
+                Button("Decline message") { decide(.decline,package) }.accessibilityIdentifier("consent-decline")
+            } else {
+                Button(device ? "Allow this task once" : "Send this task") { decide(.allow,package) }.accessibilityIdentifier("consent-allow")
+                if Decision.alwaysProject(revision:0).offered(for:task,package:package) {
+                    Button("Always allow for this project") { asking = (.alwaysProject(revision:0),package) }
+                }
+                if Decision.allowProjects.offered(for:task,package:package) {
+                    // a standing permission names its computer and folder: never "the computer"
+                    Button("Always allow these projects in this folder") { asking = (.allowProjects,package) }.disabled(deviceName == nil || folderName == nil)
+                    if deviceName == nil || folderName == nil {
+                        Text("This computer or folder isn’t known here yet, so it can’t be remembered. Allow once, or pull to reload.").font(.caption)
+                    }
+                }
+                Button("Decline…",role:.destructive) { asking = (.decline,package) }.accessibilityIdentifier("consent-decline")
             }
-            if Decision.allowProjects.offered(for:task,package:package) {
-                Button("Always allow these projects in this folder") { decide(.allowProjects) }
-            }
-            Button("Cancel task",role:.destructive) { decide(.decline) }.accessibilityIdentifier("consent-decline")
         }
         .disabled(busy)
-        .confirmationDialog("Always allow for \(project)?",isPresented:$confirmProject,titleVisibility:.visible) {
-            Button("Always allow") { alwaysProject() }
+        .confirmationDialog(asking.map { words($0.decision,$0.package).title } ?? "",isPresented:Binding(get:{asking != nil},set:{ if !$0 { asking = nil } }),
+                            titleVisibility:.visible,presenting:asking) { ask in
+            if ask.decision == .decline { Button("Decline and cancel task",role:.destructive) { decide(.decline,ask.package) } }
+            else { Button("Always allow") { if ask.decision == .allowProjects { decide(.allowProjects,ask.package) } else { alwaysProject(ask.package) } } }
             Button("Cancel",role:.cancel) {}
-        } message: {
-            Text("Atlas may include your personal material in tasks it sends to \(project) without asking. Members of the project can see it. You can change this in Access.")
+        } message: { ask in Text(words(ask.decision,ask.package).message) }
+    }
+
+    private func words(_ decision: Decision, _ package: ConsentPackage) -> (title: String, message: String) {
+        switch decision {
+        case .decline: ("Decline “\(TaskWords.title(task))”?","Nothing is shared and the task is cancelled. What it already did stays.")
+        case .allowProjects: ("Always allow these projects in \(folder) on \(computer)?",
+            "Atlas may include context from \(package.pending.map { $0.text("name") }.joined(separator:", ")) in tasks it runs in \(folder) without asking. You can change this in Code permissions.")
+        default: ("Always allow for \(project)?",
+            "Atlas may include your personal material in tasks it sends to \(project) without asking. Members of the project can see it. You can change this in Access.")
         }
     }
 
-    private func decide(_ decision: Decision) {
+    private func decide(_ decision: Decision, _ package: ConsentPackage) {
         busy = true
         Task {
             defer { busy = false }
@@ -345,14 +389,14 @@ struct ConsentCard: View {
         }
     }
 
-    private func alwaysProject() {
+    private func alwaysProject(_ package: ConsentPackage) {
         busy = true
         Task {
             // the person's personal_share rule for this project, at the revision the server holds (0: none yet)
             let rules = (try? await workspace.api.call("/api/reach/projects/\(task.text("projectId"))").records("rules")) ?? []
             let revision = rules.first { $0.text("capability") == "personal_share" && $0.text("level") == "project" }?.number("revision") ?? 0
             busy = false
-            decide(.alwaysProject(revision:revision))
+            decide(.alwaysProject(revision:revision),package)
         }
     }
 }
