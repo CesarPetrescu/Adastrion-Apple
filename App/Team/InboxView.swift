@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AdastrionClient
+
+/// Needs you (questions, approvals and problems) or Updates (results), from GET /api/attention.
+struct InboxView: View {
+    let workspace: Workspace
+    let updates: Bool
+    var finish: (Record?) -> Void = { _ in }
+    @State private var items: [Record]?
+    @State private var tasks: [Record] = []
+    @State private var problem: String?
+    @State private var busy = false
+    @State private var filter = "All"
+
+    private func isUpdate(_ i: Record) -> Bool {
+        i.text("kind") == "task" && ["completed","failed","cancelled"].contains(i.text("state")) || i.text("kind") == "watch_update"
+    }
+    private var shown: [Record] {
+        let all = items ?? []
+        if updates { return all.filter { isUpdate($0) || $0.flag("aged") } }
+        let specific = Set(all.filter { ["question","consent"].contains($0.text("kind")) }.map { $0.text("taskId") })
+        return all.filter { i in
+            !isUpdate(i) && !i.flag("aged") && !(i.text("kind") == "task" && specific.contains(i.text("taskId")))
+                && !(i.text("kind") == "question" && !["","user"].contains(i.object("request").object("supervision").text("state")))
+        }.filter { filter == "All" || group($0) == filter }
+    }
+
+    var body: some View {
+        List {
+            Problem(text:problem)
+            if !updates {
+                Picker("Show",selection:$filter) {
+                    ForEach(["All","Questions","Approvals","Problems"],id:\.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            if items == nil && problem == nil { ProgressView() }
+            if items != nil && shown.isEmpty {
+                if updates { ContentUnavailableView("No unread results",systemImage:"bell",description:Text("Opening a task marks its result as seen.")) }
+                else { ContentUnavailableView("Nothing needs you",systemImage:"bell",description:Text("Questions and decisions waiting for you.")) }
+            }
+            ForEach(Array(shown.enumerated()),id:\.offset) { _, item in row(item) }
+        }
+        .navigationTitle(updates ? "Updates" : "Needs you")
+        .disabled(busy)
+        .task { await load() }.refreshable { await load() }
+    }
+
+    private func group(_ i: Record) -> String {
+        switch i.text("kind") {
+        case "question": "Questions"
+        case "consent","library_save","memory_review","routine_approval","atlas_action": "Approvals"
+        default: "Problems"
+        }
+    }
+
+    private func label(_ i: Record) -> String {
+        switch i.text("kind") {
+        case "question": "Question"
+        case "consent": "Consent needed"
+        case "command": i.text("state") == "recovery" ? "Message needs review" : "Message failed"
+        case "library_save": "File to save"
+        case "memory_review": "Memories to review"
+        case "routine_approval": "A routine waits for your approval"
+        case "atlas_action": "Atlas action waits for you"
+        case "watch_update": i.object("watchUpdate").text("title","Watch update")
+        case "task": i.text("state") == "completed" ? "Result ready" : TaskWords.label(i.merging(["destination":""]))
+        default: TaskWords.words(i.text("kind"))
+        }
+    }
+
+    @ViewBuilder private func row(_ item: Record) -> some View {
+        let task = tasks.first { $0.id == item.text("taskId") }
+        let chat = workspace.chats.first { $0.id == item.text("chatId") }
+        let place = [chat?.title ?? "",workspace.projects.first { $0.id == item.text("projectId") }?.text("name") ?? ""].filter { !$0.isEmpty }
+        let card = VStack(alignment:.leading,spacing:4) {
+            Text(label(item)).font(.headline)
+            if !place.isEmpty { Text(place.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
+            if let task { Text(TaskWords.title(task)).font(.callout).lineLimit(2) }
+            if !item.object("request").text("title").isEmpty { Text(item.object("request").text("title")).lineLimit(3) }
+            if !item.object("context").text("why").isEmpty { Text(item.object("context").text("why")).font(.caption).lineLimit(3) }
+        }
+        if !item.text("taskId").isEmpty {
+            NavigationLink { TaskPage(workspace:workspace,id:item.text("taskId"),finish:finish) } label: { card }
+                .accessibilityIdentifier("inbox-" + item.text("key"))
+                .swipeActions {
+                    if item.text("kind") == "task" && item.text("state") == "needs_input" && !item.text("blockerSeq").isEmpty {
+                        Button("Dismiss") { act(.clearBlocker,item) }
+                    }
+                }
+        } else {
+            VStack(alignment:.leading,spacing:8) {
+                card
+                HStack {
+                    if item.text("kind") == "command" {
+                        Button("Retry after review") { act(.retry,item) }
+                        Button("Dismiss") { act(.dismiss,item) }
+                    }
+                    if let chat { Button("Review conversation") { finish(chat) } }
+                }.buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func act(_ action: InboxAction, _ item: Record) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { _ = try await action.change(for:item).send(using:workspace.api); await load() }
+            catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func load() async {
+        do {
+            async let attention = workspace.api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"])
+            async let list = workspace.api.call("/api/agent-tasks")
+            let (a, t) = try await (attention, list)
+            items = a.records("items")
+            tasks = t.records("tasks")
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+}

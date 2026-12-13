@@ -152,7 +152,7 @@ struct ToolsView: View {
         }
         .navigationTitle("Tools")
         .toolbar { Button("Done") { dismiss() } }
-        .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(item:$page) { PageSheet(workspace:workspace,page:$0) }
     }
     private func native<Screen: View>(_ title: String, _ symbol: String, @ViewBuilder _ screen: @escaping () -> Screen) -> some View {
         NavigationLink(destination:screen) { Label(title,systemImage:symbol) }
@@ -162,7 +162,7 @@ struct ToolsView: View {
             HStack {
                 Label(title,systemImage:symbol)
                 Spacer()
-                Image(systemName:"globe").font(.caption).foregroundStyle(.secondary)
+                if !TeamPage.native(destination) { Image(systemName:"globe").font(.caption).foregroundStyle(.secondary) }
             }
         }
     }

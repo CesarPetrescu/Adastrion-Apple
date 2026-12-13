@@ -32,7 +32,7 @@ struct TeamView: View {
                     if tasks.isEmpty { Text("No tasks yet.") }
                     ForEach(tasks) { task in
                         NavigationLink {
-                            TaskDetail(workspace:workspace,initial:task)
+                            TaskPage(workspace:workspace,id:task.id,finish:finish)
                         } label: { WorkRow(task:task) }
                     }
                 }
@@ -45,7 +45,7 @@ struct TeamView: View {
         }
         .task { await refresh() }
         .refreshable { await refresh() }
-        .sheet(item:$page,onDismiss:{ Task { await refresh() } }) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(item:$page,onDismiss:{ Task { await refresh() } }) { PageSheet(workspace:workspace,page:$0,finish:finish) }
     }
 
     @ViewBuilder private func roster(_ gate: Record) -> some View {
@@ -153,7 +153,7 @@ private struct AgentView: View {
             }
         }
         .navigationTitle(agent.text("name"))
-        .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(item:$page) { PageSheet(workspace:workspace,page:$0,finish:finish) }
     }
 }
 
@@ -183,7 +183,7 @@ private struct AssignmentView: View {
         Form {
             if let submitted {
                 Section("Task submitted") {
-                    NavigationLink { TaskDetail(workspace:workspace,initial:submitted) } label: { WorkRow(task:submitted) }
+                    NavigationLink { TaskPage(workspace:workspace,id:submitted.id) } label: { WorkRow(task:submitted) }
                 }
             } else {
                 if let problem { Text(problem).foregroundStyle(.red) }
@@ -242,70 +242,6 @@ private struct WorkRow: View {
             Text(task.text("title",task.text("objective"))).lineLimit(2)
             Text(task.text("state").replacingOccurrences(of:"_",with:" ").capitalized)
                 .foregroundStyle(.secondary).font(.caption)
-        }
-    }
-}
-
-private struct TaskDetail: View {
-    let workspace: Workspace
-    let initial: Record
-    @State private var updated: Record?
-    @State private var page: ServerPage?
-    @State private var key = UUID().uuidString
-    @State private var message = ""
-    @State private var problem: String?
-    @State private var busy = false
-    @State private var pending: WorkAction?
-    @State private var confirm = false
-    private var task: Record { updated ?? initial }
-    var body: some View {
-        List {
-            if let problem { Text(problem).foregroundStyle(.red) }
-            Section(task.text("state").capitalized) {
-                Text(task.text("objective"))
-                ForEach(Array(task.strings("acceptance").enumerated()),id:\.offset) { _, criterion in Text(criterion) }
-                if !task.text("reason").isEmpty { Text(task.text("reason")) }
-                Button("Review files, approvals and results") { page = .task(task.id) }
-            }
-            if !["completed","cancelled"].contains(task.text("state")) {
-                Section("Guide this task") {
-                    TextField("Message or new objective",text:$message,axis:.vertical).lineLimit(2...6)
-                    Button("Send message") { apply(.message(message)) }.disabled(message.isEmpty)
-                    Button("Change objective") { pending = .redirect(message); confirm = true }.disabled(message.isEmpty)
-                    if ["waiting","recovery","needs_input","failed"].contains(task.text("state")) {
-                        Button("Resume") { pending = .resume; confirm = true }
-                    }
-                    Button("Stop task",role:.destructive) { pending = .stop; confirm = true }
-                }
-            }
-        }
-        .navigationTitle("Task")
-        .disabled(busy)
-        .onChange(of:message) { key = UUID().uuidString }
-        .task { await refresh() }.refreshable { await refresh() }
-        .confirmationDialog("Apply this change to the task?", isPresented:$confirm,titleVisibility:.visible) {
-            Button("Confirm") { if let pending { apply(pending) } }
-            Button("Cancel", role:.cancel) {}
-        }
-        .sheet(item:$page,onDismiss:{Task {await refresh()} }) { WebPanel(workspace:workspace,page:$0) }
-    }
-    private func refresh() async {
-        do {
-            let next = try await workspace.api.call("/api/agent-tasks/\(initial.id)").object("task")
-            guard next.id == initial.id else { throw CoreError("Task unavailable.") }
-            updated = next
-            problem = nil
-        } catch { problem = error.localizedDescription }
-    }
-    private func apply(_ action: WorkAction) {
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                _ = try await action.change(for:task,key:key).send(using:workspace.api)
-                key = UUID().uuidString; message = ""
-                await refresh()
-            } catch { problem = error.localizedDescription }
         }
     }
 }

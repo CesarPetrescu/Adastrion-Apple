@@ -68,7 +68,7 @@ struct RoutineView: View {
         }
         .formStyle(.grouped).navigationTitle("Routines").disabled(busy)
         .task { await load() }.refreshable { await load() }
-        .sheet(item:$page,onDismiss:{ Task { await load() } }) { WebPanel(workspace:workspace,page:$0) }
+        .sheet(item:$page,onDismiss:{ Task { await load() } }) { PageSheet(workspace:workspace,page:$0) }
         .confirmationDialog("Confirm routine change",isPresented:$confirm,titleVisibility:.visible) {
             Button("Confirm") { if let pending { submit(pending,creating:false) } }
             Button("Cancel",role:.cancel) {}
