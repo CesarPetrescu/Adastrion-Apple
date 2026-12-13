@@ -50,7 +50,7 @@ struct CoordinatorView: View {
                     }
                 }
             }
-            Section { WebFallback(workspace:workspace,page:.coordinator(project.id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.coordinator(project.id)) }
         }
         .formStyle(.grouped)
         .disabled(activity.busy)
@@ -107,7 +107,7 @@ struct ProjectOverview: View {
             if owner {
                 Section { Button("Delete project",role:.destructive) { deleting = true } }
             }
-            Section { WebFallback(workspace:workspace,page:.project(project.id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.project(project.id)) }
         }
         .navigationTitle("Overview")
         .disabled(activity.busy)

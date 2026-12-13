@@ -89,7 +89,7 @@ struct RoomSettingsView: View {
                         .disabled(!thread && confirm.trimmingCharacters(in:.whitespaces) != room.text("title"))
                 } footer: { Text("It goes for everyone. The project owner can restore it for 7 days.") }
             }
-            Section { WebFallback(workspace:workspace,page:.group(project,id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.group(project,id)) }
         }
         .formStyle(.grouped)
         .disabled(activity.busy)

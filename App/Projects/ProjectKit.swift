@@ -27,7 +27,7 @@ func copyText(_ text: String) {
 }
 
 /// The server's page for what a native screen does not show yet.
-struct WebFallback: View {
+struct WebFallbackButton: View {
     let workspace: Workspace
     let page: ServerPage
     @State private var shown: ServerPage?

@@ -25,7 +25,7 @@ struct ChatWorkspaceView: View {
                     }
                     Button { tools = true } label: { Label("Goals, workers and checks",systemImage:"checklist") }
                 } footer: { Text("Visuals the assistant draws show in the conversation.") }
-                Section { WebFallback(workspace:workspace,page:chat.isCode ? .codeChat(chat.id) : .chat(chat.id)) }
+                Section { WebFallbackButton(workspace:workspace,page:chat.isCode ? .codeChat(chat.id) : .chat(chat.id)) }
             }
             .navigationTitle(chat.isCode ? "Code session" : "Workspace and tools")
             .toolbar { Button("Done") { dismiss() } }

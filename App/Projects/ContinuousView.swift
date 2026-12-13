@@ -31,7 +31,7 @@ struct ContinuousView: View {
                     }
                 }
             }
-            Section { WebFallback(workspace:workspace,page:.continuous(project.id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.continuous(project.id)) }
         }
         .navigationTitle("Continuous work")
         .refreshable { await load() }
@@ -154,7 +154,7 @@ struct ContinuousRunView: View {
                     }
                 }
             }
-            Section { WebFallback(workspace:workspace,page:.continuous(project.id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.continuous(project.id)) }
         }
         .navigationTitle("Run")
         .disabled(activity.busy)

@@ -42,7 +42,7 @@ struct BoardView: View {
                     }
                 }
             } else { ProgressView() }
-            Section { WebFallback(workspace:workspace,page:.board(project.id)) }
+            Section { WebFallbackButton(workspace:workspace,page:.board(project.id)) }
         }
         .navigationTitle("Board")
         .toolbar { Button("Refresh",systemImage:"arrow.clockwise") { Task { await load() } } }

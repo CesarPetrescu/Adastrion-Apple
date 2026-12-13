@@ -57,21 +57,6 @@ struct PageSheet: View {
     }
 }
 
-private struct WebFallback: ViewModifier {
-    let workspace: Workspace
-    let page: ServerPage
-    @State private var open: ServerPage?
-    func body(content: Content) -> some View {
-        content
-            .toolbar { ToolbarItem(placement:.secondaryAction) { Button("Open on web",systemImage:"globe") { open = page } } }
-            .sheet(item:$open) { WebPanel(workspace:workspace,page:$0) }
-    }
-}
-
-extension View {
-    func webFallback(_ workspace: Workspace, _ page: ServerPage) -> some View { modifier(WebFallback(workspace:workspace,page:page)) }
-}
-
 /// A one-line problem with the server's words.
 struct Problem: View {
     let text: String?
