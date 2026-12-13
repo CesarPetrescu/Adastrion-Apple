@@ -80,3 +80,19 @@ public enum CoworkerAction {
         }
     }
 }
+
+public extension AccessChoice {
+    /// A coworker's Access row: only the policies Core saves for that permission (`decide` has no Don't allow, as on the web),
+    /// then the way back to the next setting when the server names one (`inherit.label`).
+    static func coworker(_ line: Record) -> [(label: String, choice: AccessChoice)] {
+        let words: [String] = switch line.text("permission") {
+        case "decide": ["Wait for me", "Decide for 1 hour", "Decide today", "Always decide and tell me"]
+        case "save_files": ["Ask before saving", "Save without review for 1 hour", "Save without review today", "Always save without review", "Don't save files"]
+        default: ["Ask every time", "Allow for 1 hour", "Allow today", "Allow always", "Don't allow"]
+        }
+        let choices = [AccessChoice("ask"), AccessChoice("allow", until: "hour"), AccessChoice("allow", until: "today"),
+                       AccessChoice("allow", until: "forever"), AccessChoice("deny")]
+        let back = line.object("inherit").text("label")
+        return zip(words, choices).map { ($0, $1) } + (back.isEmpty ? [] : [(back, AccessChoice("inherit"))])
+    }
+}
