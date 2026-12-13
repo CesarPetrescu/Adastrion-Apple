@@ -31,6 +31,8 @@ final class Workspace {
     var query = ""
     var hits = Set<String>()
     var connected = false
+    var link = Link()
+    private(set) var outbox = Outbox()
     var liveAlerts = false
     var notice: ChatNotice?
     var noticeChat: String?
@@ -380,6 +382,7 @@ final class Workspace {
                     guard !Task.isCancelled, stamp == generation else { return }
                     connected = true
                     if delay > 1 { indexChanged(); if let id { reconcile(id) } }
+                    if !outbox.pending.isEmpty { Task { await resend() } }
                     while !Task.isCancelled {
                         let data: Data
                         switch try await socket.receive() {
@@ -440,6 +443,7 @@ final class Workspace {
         defer { sending.remove(id) }
         let running = timeline.running
         let key = draft.key
+        var posted = false
         do {
             let model = (chat.isCode ? codeModels : models).first { $0.id == chat.text("model") }
             if draft.files.contains(where: \.image), let model, model.fields["vision"] as? Bool == false {
@@ -454,9 +458,13 @@ final class Workspace {
             guard latest.isCode == chat.isCode, !latest.managed, canControl(latest) else {
                 throw CoreError("This conversation changed. Review it before sending.")
             }
-            let body = try draft.body(for: latest, controller: controller, device: device(latest), running: running)
+            let body = try outbox.body(id, key: key) {
+                try draft.body(for: latest, controller: controller, device: device(latest), running: running)
+            }
+            posted = true
             let result = try await api.call("/api/chats/\(id)/prompt", "POST", body)
             guard result.flag("ok") else { throw CoreError("Delivery is uncertain. Retry the unchanged draft.") }
+            outbox.settle(id, key: key, error: nil)
             if drafts[id]?.key == key {
                 composerEpoch[id, default: 0] += 1
                 drafts.removeValue(forKey: id)
@@ -464,8 +472,19 @@ final class Workspace {
             }
             if selected == id { status = ""; reconcile(id) }
         } catch {
+            if posted, outbox.settle(id, key: key, error: error) {
+                if selected == id { status = "Connection lost while sending. It will be retried once you are back online." }
+                return
+            }
             report(error)
             if (error as? CoreError)?.code.hasPrefix("controller_") == true { reconcile(id) }
+        }
+    }
+
+    /// After a reconnect: retries the sends whose outcome is unknown, with their original body.
+    func resend() async {
+        for (id, key) in outbox.pending where drafts[id]?.key == key {
+            if let chat = chats.first(where: { $0.id == id }) { await send(chat) }
         }
     }
 

@@ -15,11 +15,14 @@ private enum Vault {
          kSecAttrService as String:(Bundle.main.bundleIdentifier ?? "Adastrion") + ".account",
          kSecAttrAccount as String:"active", kSecUseDataProtectionKeychain as String:true]
     }
-    static func read() -> Credentials? {
+    /// Throws while the device is locked: the sign-in is kept but cannot be read yet.
+    static func read() throws -> Credentials? {
         var request = query
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        let code = SecItemCopyMatching(request as CFDictionary, &item)
+        if code == errSecInteractionNotAllowed { throw CoreError("Unlock this device to open your account.") }
+        guard code == errSecSuccess, let data = item as? Data else { return nil }
         return try? JSONDecoder().decode(Credentials.self, from: data)
     }
     private static var draftQuery: [String:Any] {
@@ -68,31 +71,51 @@ final class Account {
     var demo = false
     var loading = true
     var message: String?
+    /// A kept sign-in that could not be opened yet (offline, server down, device locked). Shown with Retry.
+    var stalled: String?
     var address = "https://chat.adastrion.com"
     private var receipt = ""
     private var attempted = false
 
-    func restore() async {
-        guard !attempted else { return }
+    /// Every outcome leaves a screen: the workspace, Retry, or the sign-in form.
+    func restore(again: Bool = false) async {
+        guard workspace == nil, again ? !loading : !attempted else { return }
         attempted = true
+        loading = true
+        stalled = nil
         defer { loading = false }
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--test-workspace") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--test-workspace") {
             workspace = try? Workspace.testWorkspace()
             return
         }
+        if arguments.contains("--test-restore-failure") {
+            try? await Task.sleep(for: .milliseconds(400))
+            stalled = "The test server could not be reached."
+            return
+        }
         #endif
-        guard let credentials = Vault.read() else { return }
+        // Keychain calls block their thread. Off the main thread, launch always draws its first frame.
+        let saved: (Credentials?, DraftSnapshot?)
+        do { saved = try await Task.detached(priority: .userInitiated) { (try Vault.read(), Vault.savedDrafts()) }.value }
+        catch { stalled = error.localizedDescription; return }
+        guard let credentials = saved.0 else { return }
         address = credentials.origin
         do {
-            let client = CoreAPI(origin: try Origin(address), cookie: credentials.token)
-            let response = try await client.call("/api/auth/me")
-            try activate(client, response, credentials)
+            let origin = try Origin(address)
+            // Its own time limit, so a stalled network ends in Retry rather than a long spinner.
+            let probe = URLSessionConfiguration.ephemeral
+            probe.timeoutIntervalForResource = 20
+            let response = try await CoreAPI(origin: origin, cookie: credentials.token, configuration: probe).call("/api/auth/me")
+            try activate(CoreAPI(origin: origin, cookie: credentials.token), response, credentials)
             workspace?.storeDrafts = Vault.writeDrafts
-            if let snapshot = Vault.savedDrafts() { workspace?.restoreDrafts(snapshot) }
+            if let snapshot = saved.1 { workspace?.restoreDrafts(snapshot) }
         } catch {
-            if (error as? CoreError)?.status == 401 { Vault.clear() }
-            message = error.localizedDescription
+            if (error as? CoreError)?.status == 401 {
+                Vault.clear()
+                message = error.localizedDescription
+            } else { stalled = error.localizedDescription }
         }
     }
 
@@ -170,6 +193,7 @@ struct AccountView: View {
     @State private var recovery = false
     @State private var incoming: URL?
     @State private var custom = false
+    @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
             if let workspace = session.workspace {
@@ -181,6 +205,15 @@ struct AccountView: View {
                 }
             } else if session.loading {
                 ProgressView("Connecting to Adastrion…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let problem = session.stalled {
+                ContentUnavailableView {
+                    Label("Can’t open your account", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(problem + "\n" + session.address)
+                } actions: {
+                    Button("Retry") { Task { await session.restore(again: true) } }.buttonStyle(.borderedProminent)
+                    Button("Sign in again") { session.stalled = nil }
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -239,6 +272,7 @@ struct AccountView: View {
             }
         }
         .task { await session.restore() }
+        .onChange(of: phase) { if phase == .active && session.stalled != nil { Task { await session.restore(again: true) } } }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "adastrion-code" { incoming = url }
         }
