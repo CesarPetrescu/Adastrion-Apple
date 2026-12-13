@@ -92,6 +92,13 @@ public enum ApiKeyAction {
         }
     }
 
+    /// A create or rotate that failed without the server refusing it (no answer, a server error, an answer that cannot be
+    /// read) may have gone through, and its secret is then lost: the owner checks the keys and replaces that one.
+    public static func uncertain(_ error: Error) -> Bool {
+        guard let error = error as? CoreError else { return true }
+        return !(400..<500).contains(error.status)
+    }
+
     /// The secret from a create or rotate answer, only when it belongs to the key it came with.
     public static func secret(from reply: Record) throws -> (key: Record, secret: String) {
         let key = reply.object("key"), secret = reply.text("secret")

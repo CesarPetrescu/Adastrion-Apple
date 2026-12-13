@@ -114,7 +114,7 @@ struct ClientView: View {
         .onChange(of:incoming,initial:true) { showLinkIfReady() }
         .onChange(of:sheet?.id) { showLinkIfReady() }
         .task(id: workspace.query) { await workspace.search() }
-        .modifier(HandoffRoutes(workspace:workspace,open:finish) { sheet = .inbox })
+        .modifier(HandoffRoutes(workspace:workspace,modal:sheet != nil,open:finish) { sheet = .inbox })
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {

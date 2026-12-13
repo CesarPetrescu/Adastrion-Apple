@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import AdastrionClient
+
+/// Core's events route: at most two per page here (200 on Core), `lastSeq` the task's newest.
+private final class EventPages: URLProtocol {
+    static var asked: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value ?? ""
+        Self.asked.append(after)
+        let seqs = [3, 7, 9, 12, 20].filter { $0 > Int(after) ?? 0 }.prefix(2)
+        let body = #"{"lastSeq":20,"events":["# + seqs.map { #"{"seq":\#($0),"kind":"message"}"# }.joined(separator: ",") + "]}"
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
 
 final class DecisionTests: XCTestCase {
     private let digest = String(repeating: "c", count: 64)
@@ -49,11 +70,41 @@ final class DecisionTests: XCTestCase {
 
     func testInboxRowsActInPlace() throws {
         let chat = UUID().uuidString, command = UUID().uuidString
-        let row = Record(["kind": "command", "chatId": chat, "commandId": command])
+        let row = Record(["kind": "command", "state": "recovery", "chatId": chat, "commandId": command])
         XCTAssertEqual(try InboxAction.retry.change(for: row).body?["action"] as? String, "retry")
         XCTAssertEqual(try InboxAction.dismiss.change(for: row).path, "/api/chats/\(chat)/commands/\(command)")
         XCTAssertThrowsError(try InboxAction.dismiss.change(for: Record(["kind": "question"])))
+        // a replaced original (cancelled) is never sent again, and a failed update is retried, not dismissed
+        XCTAssertThrowsError(try InboxAction.retry.change(for: row.merging(["state": "cancelled"])))
+        XCTAssertThrowsError(try InboxAction.dismiss.change(for: row.merging(["state": "failed", "key": "wake_failed:t:\(command)"])))
         let blocked = Record(["kind": "task", "state": "needs_input", "blockerSeq": "12"])
         XCTAssertEqual(try InboxAction.clearBlocker.change(for: blocked).body?["seqs"] as? [String], ["12"])
+    }
+
+    func testHeldMessageDecidesOnlyThatMessage() throws {
+        let json = """
+        {"events":[{"seq":4,"kind":"consent","refs":[{"digest":"\(digest)","message":"41","package":{"objective":"Also run the tests","acceptance":[],"sources":[],
+          "message":{"seq":"41","kind":"info"}}}]}]}
+        """
+        let package = try XCTUnwrap(ConsentPackage(events: try Record(data: Data(json.utf8)).records("events")))
+        XCTAssertEqual(package.message, "41")
+        let task = Record(["id": UUID().uuidString, "state": "waiting", "reason": "consent", "destination": "device_code", "projectId": UUID().uuidString])
+        XCTAssertFalse(Decision.allowProjects.offered(for: task, package: package))
+        XCTAssertFalse(Decision.alwaysProject(revision: 0).offered(for: task, package: package))
+        let decline = try Decision.decline.change(for: task, package: package, key: "k")
+        XCTAssertEqual([decline.path, decline.body?["decision"] as? String, decline.body?["digest"] as? String], ["/api/agent-tasks/\(task.id)/consent", "decline", digest])
+        XCTAssertNil(decline.body?["rememberProjects"])
+        XCTAssertNil(try XCTUnwrap(ConsentPackage(events: try events(reasons: []))).message)
+    }
+
+    func testTaskEventsPageThroughLastSeq() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EventPages.self]
+        let api = CoreAPI(origin: try Origin("https://example.invalid"), configuration: configuration)
+        EventPages.asked = []
+        let events = try await api.taskEvents(UUID().uuidString)
+        XCTAssertEqual(events.compactMap { $0.number("seq") }, [3, 7, 9, 12, 20])
+        XCTAssertEqual(EventPages.asked, ["0", "7", "12"])
+        do { _ = try await api.taskEvents("nope"); XCTFail("not a task id") } catch {}
     }
 }

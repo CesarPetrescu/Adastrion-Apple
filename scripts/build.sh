@@ -29,8 +29,10 @@ case "$1" in
         for key in CFBundleShortVersionString CFBundleVersion; do
             test "$(plutil -extract $key raw "$share/Info.plist")" = "$(plutil -extract $key raw "$app/Info.plist")"
         done
+        # One command per assertion: a failed test left of && would not stop set -e.
         for bundle in "$app" "$share"; do
-            test ! -e "$bundle/embedded.mobileprovision" && test ! -e "$bundle/_CodeSignature"
+            test ! -e "$bundle/embedded.mobileprovision"
+            test ! -e "$bundle/_CodeSignature"
         done
         stage="$(mktemp -d)"
         trap 'rm -rf "$stage"' EXIT

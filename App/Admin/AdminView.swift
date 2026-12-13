@@ -2,38 +2,79 @@
 import SwiftUI
 import AdastrionClient
 
+extension Workspace {
+    /// The account as the server knows it now, so a role changed in another session shows here.
+    func refreshAccount() async {
+        guard let user = try? await api.call("/api/auth/me").object("user"), user.id == account.id else { return }
+        account = user
+    }
+
+    /// An admin call. Its 403 means the role is gone, whatever the cached account says, so every admin screen closes.
+    func admin<T>(_ call: () async throws -> T) async throws -> T {
+        do { return try await call() } catch let error as CoreError where error.status == 403 {
+            account = account.merging(["isAdmin": false])
+            throw error
+        }
+    }
+}
+
+/// Re-reads the account on open and on each return to the app.
+struct AccountRefresh: ViewModifier {
+    let workspace: Workspace
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        content.task(id: phase) { if phase == .active { await workspace.refreshAccount() } }
+    }
+}
+
+/// An administrator's screen: without the role its content (and the data it holds) goes at once and the screen closes.
+struct AdminOnly: ViewModifier {
+    let workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    private var admin: Bool { workspace.account.flag("isAdmin") }
+    func body(content: Content) -> some View {
+        Group {
+            if admin { content } else { Text("Only administrators can open this.").foregroundStyle(.secondary) }
+        }
+        .refreshesAccount(workspace)
+        .onChange(of: admin) { if !admin { dismiss() } }
+    }
+}
+
+extension View {
+    func refreshesAccount(_ workspace: Workspace) -> some View { modifier(AccountRefresh(workspace: workspace)) }
+    func adminOnly(_ workspace: Workspace) -> some View { modifier(AdminOnly(workspace: workspace)) }
+}
+
 /// Administration, with the sections Android has natively. Only administrators see it; the server checks every call.
 struct AdminView: View {
     let workspace: Workspace
 
     var body: some View {
         List {
-            if workspace.account.flag("isAdmin") {
-                Section("People") {
-                    row("Users", "person.2", "People who can sign in.") { AdminUsers(workspace: workspace) }
-                    row("Premium models", "diamond", "Who can use Premium models.") { AdminPremium(workspace: workspace) }
-                    row("Verified models", "checkmark.seal", "Who may use verified models.") { AdminVerified(workspace: workspace) }
-                    row("API", "curlybraces", "Personal API keys on this server.") { AdminApi(workspace: workspace) }
-                }
-                Section("Server") {
-                    row("Sandboxes and nodes", "shippingbox", "Running agent sandboxes and where they run.") { AdminSandboxes(workspace: workspace) }
-                    row("Errors", "exclamationmark.shield", "Look up an error report.") { AdminErrors(workspace: workspace) }
-                    row("System", "info.circle", "Models, sandbox image and isolation.") { AdminSystem(workspace: workspace) }
-                    row("Rollouts", "flag", "Atlas in people's chats and AI replies for Code.") { AdminRollouts(workspace: workspace) }
-                    row("Server Ledger", "flask", "Research for people without their own Ledger.") { AdminLedger(workspace: workspace) }
-                    row("Usage", "chart.bar", "Tokens by model and by person.") { AdminUsage(workspace: workspace) }
-                }
-            } else {
-                Text("Only administrators can open Admin.").foregroundStyle(.secondary)
+            Section("People") {
+                row("Users", "person.2", "People who can sign in.") { AdminUsers(workspace: workspace) }
+                row("Premium models", "diamond", "Who can use Premium models.") { AdminPremium(workspace: workspace) }
+                row("Verified models", "checkmark.seal", "Who may use verified models.") { AdminVerified(workspace: workspace) }
+                row("API", "curlybraces", "Personal API keys on this server.") { AdminApi(workspace: workspace) }
+            }
+            Section("Server") {
+                row("Sandboxes and nodes", "shippingbox", "Running agent sandboxes and where they run.") { AdminSandboxes(workspace: workspace) }
+                row("Errors", "exclamationmark.shield", "Look up an error report.") { AdminErrors(workspace: workspace) }
+                row("System", "info.circle", "Models, sandbox image and isolation.") { AdminSystem(workspace: workspace) }
+                row("Rollouts", "flag", "Atlas in people's chats and AI replies for Code.") { AdminRollouts(workspace: workspace) }
+                row("Server Ledger", "flask", "Research for people without their own Ledger.") { AdminLedger(workspace: workspace) }
+                row("Usage", "chart.bar", "Tokens by model and by person.") { AdminUsage(workspace: workspace) }
             }
         }
         .navigationTitle("Administration")
         .webFallback(workspace, .admin)
+        .adminOnly(workspace)
     }
 
     private func row<Destination: View>(_ title: String, _ symbol: String, _ detail: String,
                                         @ViewBuilder destination: @escaping () -> Destination) -> some View {
-        NavigationLink(destination: destination) {
+        NavigationLink { destination().adminOnly(workspace) } label: {
             VStack(alignment: .leading) {
                 Label(title, systemImage: symbol)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -54,7 +95,7 @@ struct AdminUsers: View {
             ActivityRows(activity: activity)
             ForEach(users) { user in
                 NavigationLink {
-                    AdminUserView(workspace: workspace, user: user) { await load() }
+                    AdminUserView(workspace: workspace, user: user) { await load(keeping: true) }.adminOnly(workspace)
                 } label: {
                     VStack(alignment: .leading) {
                         Text(user.text("name", user.text("email"))) + Text(user.flag("isAdmin") ? "  Admin" : "").foregroundColor(.secondary)
@@ -66,7 +107,7 @@ struct AdminUsers: View {
         }
         .navigationTitle("Users")
         .toolbar { ToolbarItem { Button("Add user", systemImage: "person.badge.plus") { adding = true }.accessibilityIdentifier("admin-add-user") } }
-        .sheet(isPresented: $adding) { NavigationStack { AdminNewUser(workspace: workspace) { await load() } } }
+        .sheet(isPresented: $adding) { NavigationStack { AdminNewUser(workspace: workspace) { await load(keeping: true) }.adminOnly(workspace) } }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -76,8 +117,8 @@ struct AdminUsers: View {
         return "\(state)\(user.text("email")) · \(user.number("chatCount") ?? 0) chats · joined \(Words.date(user.text("createdAt")))"
     }
 
-    private func load() async {
-        await activity.run { users = try await workspace.api.call("/api/admin/users").records("users") }
+    private func load(keeping: Bool = false) async {
+        await activity.run(keeping: keeping) { users = try await workspace.admin { try await workspace.api.call("/api/admin/users") }.records("users") }
     }
 }
 
@@ -148,7 +189,8 @@ struct AdminUserView: View {
         Task {
             var removed = false
             await activity.run(message) {
-                let reply = try await action.change().send(using: workspace.api)
+                let change = try action.change()
+                let reply = try await workspace.admin { try await change.send(using: workspace.api) }
                 if case .deleteUser = action { removed = true }
                 if case .signOut = action {
                     activity.done = "Signed out \(reply.number("sessions") ?? 0) sessions and \(reply.number("devices") ?? 0) Code computers."
@@ -193,7 +235,8 @@ struct AdminNewUser: View {
     private func create() {
         Task {
             await activity.run {
-                _ = try await AdminAction.createUser(name: name, email: email, password: password, admin: admin).change().send(using: workspace.api)
+                let change = try AdminAction.createUser(name: name, email: email, password: password, admin: admin).change()
+                _ = try await workspace.admin { try await change.send(using: workspace.api) }
             }
             if activity.problem == nil { await created(); dismiss() }
         }

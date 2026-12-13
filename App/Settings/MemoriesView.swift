@@ -53,13 +53,18 @@ struct MemoriesView: View {
         .refreshable { await page(more: false) }
         .sheet(item: $editing) { memory in
             NavigationStack {
-                Form { TextField("Memory", text: $text, axis: .vertical).lineLimit(3...12) }
+                Form {
+                    ActivityRows(activity: activity)
+                    TextField("Memory", text: $text, axis: .vertical).lineLimit(3...12)
+                }
                     .formStyle(.grouped)
+                    .disabled(activity.busy)
+                    .interactiveDismissDisabled(activity.busy)
                     .navigationTitle("Edit memory")
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil } }
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil }.disabled(activity.busy) }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") { editing = nil; run(.edit(text), memory, "Saved") }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("Save") { save(memory) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || activity.busy)
                         }
                     }
             }
@@ -100,8 +105,8 @@ struct MemoriesView: View {
         }
     }
 
-    private func page(more: Bool) async {
-        await activity.run {
+    private func page(more: Bool, keeping: Bool = false) async {
+        await activity.run(keeping: keeping) {
             var params = ["limit": "50"]
             if more { params["cursor"] = next }
             let reply = try await workspace.api.call(root, query: params)
@@ -111,22 +116,36 @@ struct MemoriesView: View {
         }
     }
 
-    private func search() async {
+    private func search(keeping: Bool = false) async {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { results = nil; return }
-        await activity.run { results = try await workspace.api.call(root, query: ["q": String(text.prefix(2000))]).records("memories") }
+        await activity.run(keeping: keeping) { results = try await workspace.api.call(root, query: ["q": String(text.prefix(2000))]).records("memories") }
     }
 
     private func run(_ action: MemoryAction, _ memory: Record, _ message: String) {
         Task {
             await activity.run(message) {
                 _ = try await action.change(for: memory, project: project).send(using: workspace.api)
-                if case .create = action { draft = "" }
+                if case .create(let sent) = action, draft == sent { draft = "" }
                 if case .forget = action { forgotten = memory } else { forgotten = nil }
             }
-            await page(more: false)
-            if results != nil { await search() }
+            await refresh()
         }
+    }
+
+    /// The edit sheet stays open, with its text, until the server took the change.
+    private func save(_ memory: Record) {
+        Task {
+            await activity.run("Saved") { _ = try await MemoryAction.edit(text).change(for: memory, project: project).send(using: workspace.api) }
+            guard activity.problem == nil else { return }
+            editing = nil
+            await refresh()
+        }
+    }
+
+    private func refresh() async {
+        await page(more: false, keeping: true)
+        if results != nil { await search(keeping: true) }
     }
 
     private func decide(_ action: String, _ memory: Record, _ other: Record) {
@@ -134,7 +153,7 @@ struct MemoriesView: View {
             await activity.run("Saved") {
                 _ = try await MemoryAction.review(action).change(for: memory, project: project, other: other).send(using: workspace.api)
             }
-            await page(more: false)
+            await page(more: false, keeping: true)
         }
     }
 }

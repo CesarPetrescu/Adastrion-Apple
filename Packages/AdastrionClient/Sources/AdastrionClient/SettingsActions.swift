@@ -46,7 +46,15 @@ public struct McpDraft: Equatable {
         clientId = c.text("clientId"); scope = c.text("scope"); allowLan = c.flag("allowLan")
     }
 
-    /// Blank secrets and headers keep the saved ones when editing; `{}` clears saved headers.
+    /// What Core keeps when an edit leaves a field blank: saved credentials stay only at the same address, and a saved
+    /// secret only under the same sign-in (a token for token sign-in, a client secret for OAuth).
+    public func keeps(_ editing: Record?) -> (secret: Bool, headers: Bool) {
+        guard let editing, editing.text("url") == url.trimmingCharacters(in:.whitespacesAndNewlines) else { return (false,false) }
+        return (editing.flag("hasSecret") && editing.text("auth") == auth, editing.flag("hasHeaders"))
+    }
+
+    /// Blank secrets and headers keep the saved ones only where `keeps` says so; otherwise they are entered again or
+    /// cleared on purpose (`{}` for headers, no client ID for an OAuth client secret).
     public func change(editing: Record?) throws -> Change {
         let name = name.trimmingCharacters(in:.whitespacesAndNewlines), url = url.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 80 else { throw CoreError("Enter a name up to 80 characters.") }
@@ -54,13 +62,21 @@ public struct McpDraft: Equatable {
             throw CoreError("Enter the server's full URL, such as https://your-server.example/mcp.")
         }
         guard ["http","sse"].contains(transport), ["oauth","token","none"].contains(auth) else { throw CoreError("Choose a transport and sign-in.") }
-        if auth == "token", token.isEmpty, editing?.flag("hasSecret") != true { throw CoreError("Enter the bearer token.") }
+        let kept = keeps(editing), headers = headers.trimmingCharacters(in:.whitespacesAndNewlines)
+        if auth == "token", token.isEmpty, !kept.secret { throw CoreError("Enter the bearer token.") }
+        if let editing, editing.text("url") != url {
+            if editing.flag("hasHeaders"), headers.isEmpty { throw CoreError("A new address does not keep the saved headers. Enter them again, or {} for none.") }
+            if auth == "oauth", editing.text("auth") == "oauth", editing.flag("hasSecret"), clientSecret.isEmpty,
+               !clientId.trimmingCharacters(in:.whitespaces).isEmpty {
+                throw CoreError("A new address does not keep the saved client secret. Enter it again, or clear the client ID.")
+            }
+        }
         var body: [String:Any] = ["name":name,"url":url,"transport":transport,"auth":auth,"allowLan":allowLan,
                                   "clientId":auth == "oauth" ? clientId.trimmingCharacters(in:.whitespaces) : "",
                                   "scope":auth == "oauth" ? scope.trimmingCharacters(in:.whitespaces) : ""]
         if auth == "token", !token.isEmpty { body["token"] = token }
         if auth == "oauth", !clientSecret.isEmpty { body["clientSecret"] = clientSecret }
-        if !headers.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+        if !headers.isEmpty {
             guard let parsed = try? JSONSerialization.jsonObject(with:Data(headers.utf8)) as? [String:Any],
                   parsed.values.allSatisfy({ $0 is String }) else { throw CoreError("Headers must be a JSON object with string values.") }
             body["headers"] = parsed

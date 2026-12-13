@@ -33,7 +33,12 @@ struct McpSettings: View {
         }
         .toolbar { ToolbarItem { Button("Add connection", systemImage: "plus") { adding = true }.accessibilityIdentifier("mcp-add") } }
         .sheet(isPresented: $adding) {
-            NavigationStack { McpForm(workspace: workspace, editing: nil) { await load() } }
+            NavigationStack {
+                McpForm(workspace: workspace, editing: nil) { warning in
+                    await load()
+                    if let warning { activity.problem = warning }
+                }
+            }
         }
         .task { await load() }
         .refreshable { await load() }
@@ -52,6 +57,7 @@ struct McpConnectionView: View {
     @State private var activity = Activity()
     @State private var editing = false
     @State private var removing = false
+    @State private var forgetting = false
     @State private var signIn: SignInPage?
 
     var body: some View {
@@ -72,7 +78,7 @@ struct McpConnectionView: View {
                 Button("Test connection") { act(.test, "Checked") }.accessibilityIdentifier("mcp-test")
                 Button("Edit connection") { editing = true }
                 if connection.text("auth") != "none" {
-                    Button("Forget saved sign-in") { act(.disconnect, "Disconnected") }
+                    Button("Forget saved sign-in") { forgetting = true }
                 }
             } header: { Text("Actions") } footer: { Text("Sign-in opens the provider's page. Adastrion keeps the credentials on the server.") }
             Section {
@@ -84,7 +90,8 @@ struct McpConnectionView: View {
         .navigationTitle(connection.text("name"))
         .sheet(isPresented: $editing) {
             NavigationStack {
-                McpForm(workspace: workspace, editing: connection) {
+                McpForm(workspace: workspace, editing: connection) { warning in
+                    activity.problem = warning
                     await changed()
                     await reload()
                 }
@@ -105,10 +112,16 @@ struct McpConnectionView: View {
         .confirmationDialog("Remove \(connection.text("name"))?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { remove() }
         } message: { Text("Chats lose its tools on their next call.") }
+        .confirmationDialog("Forget the saved sign-in for \(connection.text("name"))?", isPresented: $forgetting, titleVisibility: .visible) {
+            Button("Forget sign-in", role: .destructive) { act(.disconnect, "Disconnected") }
+        } message: {
+            Text(connection.text("auth") == "token" ? "The saved token is deleted. Chats lose its tools until you enter a token again."
+                 : "Adastrion deletes its tokens. Chats lose its tools until you sign in again.")
+        }
     }
 
     private func reload() async {
-        await activity.run {
+        await activity.run(keeping: true) {
             if let fresh = try await workspace.api.call("/api/mcps").records("connections").first(where: { $0.id == connection.id }) { connection = fresh }
         }
     }
@@ -154,10 +167,12 @@ struct SignInPage: Identifiable {
 struct McpForm: View {
     let workspace: Workspace
     let editing: Record?
-    let saved: () async -> Void
+    /// After a save: why the connection test did not pass, if it did not.
+    let saved: (String?) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draft = McpDraft()
     @State private var activity = Activity()
+    private var kept: (secret: Bool, headers: Bool) { draft.keeps(editing) }
 
     var body: some View {
         Form {
@@ -177,24 +192,29 @@ struct McpForm: View {
                 }
                 .accessibilityIdentifier("mcp-auth")
                 if draft.auth == "token" {
-                    SecureField(editing?.flag("hasSecret") == true ? "Leave blank to keep the saved token" : "Bearer token", text: $draft.token)
+                    SecureField(kept.secret ? "Leave blank to keep the saved token" : "Bearer token", text: $draft.token)
                         .accessibilityIdentifier("mcp-token")
                 }
             }
             if draft.auth == "oauth" {
                 Section {
                     TextField("Client ID", text: $draft.clientId).autocorrectionDisabled()
-                    SecureField(editing?.flag("hasSecret") == true ? "Leave blank to keep the saved secret" : "Client secret", text: $draft.clientSecret)
+                    SecureField(kept.secret ? "Leave blank to keep the saved secret" : "Client secret", text: $draft.clientSecret)
                     TextField("Scopes", text: $draft.scope).autocorrectionDisabled()
                 } header: { Text("OAuth client (optional)") } footer: {
                     Text("If your provider requires a registered client, use this callback: \(workspace.api.origin.url.absoluteString)/api/mcps/oauth/callback")
                 }
             }
             Section {
-                TextField(editing?.flag("hasHeaders") == true ? "Leave blank to keep saved headers; {} clears them" : "{\"X-API-Key\": \"your-key\"}",
+                TextField(kept.headers ? "Leave blank to keep saved headers; {} clears them" : "{\"X-API-Key\": \"your-key\"}",
                           text: $draft.headers, axis: .vertical)
                     .font(.system(.body, design: .monospaced)).autocorrectionDisabled()
-            } header: { Text("Custom headers as JSON (optional)") }
+            } header: { Text("Custom headers as JSON (optional)") } footer: {
+                if let editing, editing.text("url") != draft.url.trimmingCharacters(in: .whitespacesAndNewlines),
+                   editing.flag("hasSecret") || editing.flag("hasHeaders") {
+                    Text("A new address keeps no saved token, client secret or headers: enter them again, or {} for no headers.").foregroundStyle(.orange)
+                }
+            }
             if workspace.account.flag("isAdmin") { Toggle("Allow this LAN server", isOn: $draft.allowLan) }
         }
         .formStyle(.grouped)
@@ -209,13 +229,20 @@ struct McpForm: View {
 
     private func save() {
         Task {
+            var warning: String?
             await activity.run {
                 let saved = try await draft.change(editing: editing).send(using: workspace.api).object("connection")
                 guard !saved.id.isEmpty else { throw CoreError("The connection could not be verified.") }
-                if saved.text("auth") != "oauth" { _ = try? await McpAction.test.change(for: saved).send(using: workspace.api) }
+                guard saved.text("auth") != "oauth" else { return }
+                do {
+                    let tested = try await McpAction.test.change(for: saved).send(using: workspace.api).object("connection")
+                    if tested.text("status") != "connected" {
+                        warning = "Saved, but the connection test failed" + (tested.text("message").isEmpty ? "." : ": " + tested.text("message"))
+                    }
+                } catch { warning = "Saved, but the connection could not be tested: " + error.localizedDescription }
             }
             if activity.problem == nil {
-                await saved()
+                await saved(warning)
                 dismiss()
             }
         }

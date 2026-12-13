@@ -33,4 +33,24 @@ final class AutomationTests: XCTestCase {
         XCTAssertThrowsError(try AutomationAction.cancel(Record(["id": UUID().uuidString, "status": "running"])).change(for: job))
         XCTAssertThrowsError(try AutomationAction.newToken.change(for: job))
     }
+
+    func testOnceKeepsItsInstantAndReadsCoreTimes() throws {
+        let fractional = "2027-01-05T07:00:00.123Z", plain = "2027-01-05T07:00:00Z"
+        XCTAssertEqual(ISOTime.date(fractional)?.timeIntervalSince1970 ?? 0, (ISOTime.date(plain)?.timeIntervalSince1970 ?? 0) + 0.123, accuracy: 0.001)
+        let job = Record(["id": UUID().uuidString, "chatId": UUID().uuidString, "kind": "once", "canManage": true, "prompt": "Ping",
+                          "name": "Launch", "runAt": fractional, "timeZone": "Europe/Bucharest"])
+        var edit = AutomationForm(job)
+        edit.name = "Launch day"
+        // a rename sends the saved instant exactly, never "an hour from now"
+        XCTAssertEqual(try edit.change(editing: job).body?["runAt"] as? String, fractional)
+        edit.runAt = ISOTime.date(plain)?.addingTimeInterval(3600)
+        XCTAssertEqual(try edit.change(editing: job).body?["runAt"] as? String, "2027-01-05T08:00:00Z")
+        var unreadable = AutomationForm(job.merging(["runAt": "soon"]))
+        XCTAssertNil(unreadable.runAt)
+        XCTAssertThrowsError(try unreadable.change(editing: job), "an unread time blocks Save")
+        unreadable.runAt = ISOTime.date(fractional)
+        unreadable.timeZone = "Mars/Olympus"
+        XCTAssertThrowsError(try unreadable.change(editing: job), "an unknown zone blocks Save")
+        XCTAssertEqual(AutomationForm(job).zone?.identifier, "Europe/Bucharest")
+    }
 }

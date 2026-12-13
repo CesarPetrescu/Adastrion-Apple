@@ -187,13 +187,14 @@ private struct VisualBlock: View {
                 ForEach(block.strings("options"),id:\.self) { Text($0).tag($0) }
             }.onAppear { option = block.text("value",block.strings("options").first ?? "") }
         default:
-            let low = (block.fields["min"] as? NSNumber)?.doubleValue ?? 0
-            let high = (block.fields["max"] as? NSNumber)?.doubleValue ?? 100
-            let step = (block.fields["step"] as? NSNumber)?.doubleValue ?? 1
-            VStack(alignment:.leading) {
-                if block.text("kind") == "slider" { Slider(value:$number,in:low...max(high,low + step),step:step) { Text(label) } }
-                Stepper("\(label): \(number.formatted())",value:$number,step:step)
-            }.onAppear { number = (block.fields["value"] as? NSNumber)?.doubleValue ?? 0 }
+            if let numbers = NumberInput(block) {
+                VStack(alignment:.leading) {
+                    if block.text("kind") == "slider" { Slider(value:$number,in:numbers.range,step:numbers.step) { Text(label) } }
+                    Stepper("\(label): \(number.formatted())",value:$number,in:numbers.range,step:numbers.step)
+                }.onAppear { number = numbers.value }
+            } else {
+                Label("\(label): this input's numbers are invalid.",systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

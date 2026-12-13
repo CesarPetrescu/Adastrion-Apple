@@ -11,17 +11,24 @@ public struct LocalAlert: Equatable {
 
 /// What background checks have already seen, so one reply, question or Inbox item alerts once.
 /// The first review only records. A key leaves the ledger when its item leaves the server's list,
-/// so a later question in the same chat alerts again.
+/// so a later question in the same chat alerts again. It belongs to one sign-in.
 public struct AlertLedger: Codable, Equatable {
-    public let user: String
+    public let owner: SignIn
+    public var user: String { owner.account }
     private var chats: Set<String>?
     private var inbox: Set<String>?
-    public init(user: String) { self.user = user }
+    /// Chats whose question alerted from the chat list before the Inbox listed it. The question that the
+    /// Inbox lists next for such a chat is that same question, so it doesn't alert twice.
+    private var asked = Set<String>()
+    public init(owner: SignIn) { self.owner = owner }
 
-    /// `inbox` nil: the Inbox could not be read, so its record stays as it was.
-    public mutating func review(chats list: [Record], inbox items: [Record]?) -> [LocalAlert] {
+    /// `inbox` nil: the Inbox could not be read, so its record stays as it was. `silenced`: coworkers the
+    /// owner muted or archived; their items are recorded but never alert, as Core's own notices skip them.
+    public mutating func review(chats list: [Record], inbox items: [Record]?, silenced: Set<String> = []) -> [LocalAlert] {
         var alerts: [LocalAlert] = []
         var keys = Set<String>()
+        let questions = Set((items ?? []).filter { $0.text("kind") == "question" }.map { $0.text("chatId") })
+        var waiting = Set<String>()
         // The server's own rule for pushes: your top-level chats, not workers or task sessions.
         for chat in list where !chat.id.isEmpty && chat.text("parentChatId").isEmpty && !chat.managed && !chat.archived
             && [user, ""].contains(chat.text("creatorId")) {
@@ -33,11 +40,15 @@ public struct AlertLedger: Codable, Equatable {
             default: continue
             }
             keys.insert(key)
-            if chats?.contains(key) == false {
+            if notice == .waiting { waiting.insert(chat.id) }
+            guard chats?.contains(key) == false else { continue }
+            if notice == .waiting && !questions.contains(chat.id) { asked.insert(chat.id) }
+            if !silenced.contains(chat.text("agentProfileId")) {
                 alerts.append(LocalAlert(id: "chat-" + chat.id, title: chat.title, body: notice.rawValue, chat: chat.id))
             }
         }
         chats = keys
+        asked.formIntersection(waiting)
         guard let items else { return alerts }
         let alerted = Set(alerts.compactMap(\.chat))
         var seen = Set<String>()
@@ -45,7 +56,8 @@ public struct AlertLedger: Codable, Equatable {
             let key = item.text("key")
             seen.insert(key)
             let chat = item.text("chatId")
-            guard inbox?.contains(key) == false, !alerted.contains(chat) else { continue }
+            if item.text("kind") == "question", asked.remove(chat) != nil { continue }
+            guard inbox?.contains(key) == false, !alerted.contains(chat), !silenced.contains(item.text("profileId")) else { continue }
             alerts.append(LocalAlert(id: chat.isEmpty ? "inbox-" + key : "chat-" + chat,
                                      title: item.text("kind").replacingOccurrences(of: "_", with: " ").capitalized,
                                      body: item.object("request").text("title", item.text("reason", "Open the Inbox to review it.")),

@@ -24,19 +24,66 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf:file,encoding:.utf8),"1.5 km")
         XCTAssertNil(box.url("0/../../x",in:drop))
         XCTAssertNil(box.url("../drop.json",in:drop))
-        try box.save(targets:[ShareTarget(id:"fixture",title:"Plan a hike",project:false)])
-        XCTAssertEqual(box.targets.map(\.title),["Plan a hike"])
+        let owner = SignIn(origin:"https://chat.example",account:"me",client:"c1")
+        try box.save(targets:[ShareTarget(id:"fixture",title:"Plan a hike",project:false)],owner:owner)
+        XCTAssertEqual(box.targets,ShareTargets(owner:owner,targets:[ShareTarget(id:"fixture",title:"Plan a hike",project:false)]))
         box.remove(drop)
         XCTAssertEqual(box.pending(),[])
-        XCTAssertEqual(box.targets.count,1)
+        XCTAssertEqual(box.targets?.targets.count,1)
+    }
+
+    /// Sign-out deletes the drops and target list this box made, and nothing else that shares its folder.
+    func testSignOutRemovesOnlyWhatTheBoxMade() throws {
+        let fm = FileManager.default
+        let support = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:support) }
+        let box = ShareBox.local(support:support,bundleID:"com.adastrion.code.demo")
+        XCTAssertEqual(box.root.path,support.path + "/com.adastrion.code.demo/Shares")
+        let owner = SignIn(origin:"https://chat.example",account:"me",client:"c1")
+        var done = SharedDrop(text:"Trail",owner:owner)
+        try box.add(Data("1.5 km".utf8),named:"Route.txt",to:&done)
+        try box.finish(done)
+        var partial = SharedDrop()
+        try box.add(Data("half".utf8),named:"Half.txt",to:&partial)
+        try box.save(targets:[],owner:owner)
+        XCTAssertEqual(box.pending(),[done])
+        // Someone else's: a plain folder, a file, a UUID-named folder with other contents, and the old generic folder.
+        let foreign = [box.root.appendingPathComponent("Notes"),box.root.appendingPathComponent(UUID().uuidString),
+                       support.appendingPathComponent("Shared")]
+        for folder in foreign {
+            try fm.createDirectory(at:folder.appendingPathComponent("0"),withIntermediateDirectories:true)
+            try Data("keep".utf8).write(to:folder.appendingPathComponent("0/a"))
+            try Data("keep".utf8).write(to:folder.appendingPathComponent("0/b"))
+        }
+        try Data("keep".utf8).write(to:box.root.appendingPathComponent("readme.txt"))
+        box.removeAll()
+        XCTAssertEqual(box.pending(),[])
+        XCTAssertNil(box.targets)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath:box.root.path)),Set(["Notes","readme.txt",foreign[1].lastPathComponent]))
+        for folder in foreign { XCTAssertTrue(fm.fileExists(atPath:folder.appendingPathComponent("0/b").path)) }
+        var stray = SharedDrop()
+        stray.id = try XCTUnwrap(UUID(uuidString:foreign[1].lastPathComponent))
+        box.remove(stray)
+        XCTAssertTrue(fm.fileExists(atPath:foreign[1].path))
+        let decoded = try JSONDecoder().decode(SharedDrop.self,from:JSONEncoder().encode(done))
+        XCTAssertEqual(decoded.owner,owner)
+    }
+
+    func testOnlyTheInboxCopyIsDeleted() {
+        let documents = URL(fileURLWithPath:"/var/mobile/Containers/Data/Application/X/Documents")
+        XCTAssertTrue(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/Report.pdf"),documents:documents))
+        XCTAssertFalse(ShareBox.inboxCopy(URL(fileURLWithPath:"/var/mobile/Downloads/Inbox/Report.pdf"),documents:documents))
+        XCTAssertFalse(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/Sub/Report.pdf"),documents:documents))
+        XCTAssertFalse(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/../Report.pdf"),documents:documents))
     }
 }
 
 final class AlertLedgerTests: XCTestCase {
     private let chat = Record(["id":"c1","title":"Plan a hike","status":"running","creatorId":"me"])
+    private let owner = SignIn(origin:"https://chat.example",account:"me",client:"c1")
 
     func testEachItemAlertsOnce() {
-        var ledger = AlertLedger(user:"me")
+        var ledger = AlertLedger(owner:owner)
         let question = Record(["key":"question:c1:r1","kind":"question","chatId":"c1","request":["title":"Which trail?"]])
         let save = Record(["key":"library_save:s1","kind":"library_save","reason":"Save report.pdf"])
         XCTAssertEqual(ledger.review(chats:[chat],inbox:[]),[],"the first review only records")
@@ -56,8 +103,34 @@ final class AlertLedgerTests: XCTestCase {
         XCTAssertEqual(decoded,ledger)
     }
 
+    /// A question seen first in the chat list (the Inbox failed or lagged) is the same question when the Inbox lists it.
+    func testAQuestionAlertsOnceAcrossPartialReads() {
+        var ledger = AlertLedger(owner:owner)
+        _ = ledger.review(chats:[chat],inbox:[])
+        let waiting = chat.merging(["status":"needs_input"])
+        let first = Record(["key":"question:c1:r1","kind":"question","chatId":"c1","request":["title":"Which trail?"]])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil).map(\.body),[ChatNotice.waiting.rawValue])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[first]),[],"the Inbox now lists the question that already alerted")
+        let second = Record(["key":"question:c1:r2","kind":"question","chatId":"c1","request":["title":"Which day?"]])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[second]).map(\.body),["Which day?"],"a later question alerts")
+        XCTAssertEqual(ledger.review(chats:[chat],inbox:[]),[])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[]).count,1,"the Inbox lags behind the chat list")
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[Record(["key":"question:c1:r3","kind":"question","chatId":"c1"])]),[])
+    }
+
+    /// Muted or archived coworkers alert nothing, as Core's own notices skip them.
+    func testMutedCoworkersStayQuiet() {
+        var ledger = AlertLedger(owner:owner)
+        _ = ledger.review(chats:[],inbox:[])
+        let task = Record(["key":"task:t1","kind":"task","taskId":"t1","profileId":"muted","reason":"Finished"])
+        let home = chat.merging(["id":"c2","status":"error","agentProfileId":"muted"])
+        XCTAssertEqual(ledger.review(chats:[home],inbox:[task],silenced:["muted"]),[])
+        XCTAssertEqual(ledger.review(chats:[home],inbox:[task]),[],"recorded while muted, so unmuting doesn't replay it")
+        XCTAssertEqual(ledger.review(chats:[home],inbox:[task,task.merging(["key":"task:t2"])]).count,1)
+    }
+
     func testOnlyYourTopLevelChats() {
-        var ledger = AlertLedger(user:"me")
+        var ledger = AlertLedger(owner:owner)
         _ = ledger.review(chats:[],inbox:[])
         let others = [chat.merging(["id":"w","parentChatId":"c1"]), chat.merging(["id":"t","agentTaskId":"task"]),
                       chat.merging(["id":"o","creatorId":"someone"]), chat.merging(["id":"a","execution":["archivedAt":"2026-12-01"]])]

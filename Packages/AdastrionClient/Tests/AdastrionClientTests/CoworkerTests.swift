@@ -34,4 +34,14 @@ final class CoworkerTests: XCTestCase {
         let delete = try CoworkerAction.delete(keepHomes: false, revision: 5).change(for: agent.merging(["kind": "specialist"]))
         XCTAssertEqual(delete.query, ["expectedRevision": "5", "homes": "delete"])
     }
+
+    func testAccessChoicesFollowWhatCoreSaves() {
+        let decide = AccessChoice.coworker(Record(["permission": "decide", "inherit": ["label": "Use your default: Wait for me"]]))
+        XCTAssertFalse(decide.contains { $0.choice.policy == "deny" }, "Core refuses Don't allow for decide")
+        XCTAssertEqual(decide.last?.label, "Use your default: Wait for me")
+        XCTAssertEqual(decide.last?.choice, AccessChoice("inherit"))
+        let post = AccessChoice.coworker(Record(["permission": "room_post"]))
+        XCTAssertEqual(post.map(\.choice.policy), ["ask", "allow", "allow", "allow", "deny"])
+        XCTAssertEqual(post.map { $0.choice.until ?? "" }, ["", "hour", "today", "forever", ""])
+    }
 }

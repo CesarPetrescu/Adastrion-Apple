@@ -12,6 +12,8 @@ public struct ConsentPackage {
     public let projects: [Record]
     /// Why it asks (`personal`, `other_project`).
     public let reasons: [String]
+    /// A held follow-up message's seq: this card decides that one message, never the task.
+    public let message: String?
     public var pending: [Record] { projects.filter { $0.text("policy", "ask") == "ask" } }
 
     public init?(events: [Record]) {
@@ -25,6 +27,7 @@ public struct ConsentPackage {
         sources = package.records("sources")
         projects = package.records("projectPermissions").filter { UUID(uuidString: $0.text("projectId")) != nil }
         reasons = ref.strings("reasons")
+        message = ref.text("message").isEmpty ? ref.number("message").map(String.init) : ref.text("message")
     }
 }
 
@@ -41,8 +44,8 @@ public enum Decision: Equatable {
         let device = task.text("destination") == "device_code"
         switch self {
         case .allow, .decline: return true
-        case .allowProjects: return device && !package.pending.isEmpty
-        case .alwaysProject: return !device && package.reasons == ["personal"] && !task.text("projectId").isEmpty
+        case .allowProjects: return device && package.message == nil && !package.pending.isEmpty
+        case .alwaysProject: return !device && package.message == nil && package.reasons == ["personal"] && !task.text("projectId").isEmpty
         }
     }
 
@@ -72,10 +75,28 @@ public enum InboxAction {
             }
             return Change("/api/attention/blockers", "POST", ["seqs": [item.text("blockerSeq")], "dismissed": true])
         case .dismiss, .retry:
-            guard item.text("kind") == "command", UUID(uuidString: item.text("chatId")) != nil,
+            // only a row Core lists now (in review or failed); a replaced original is cancelled and never sent again
+            guard item.text("kind") == "command", ["recovery", "failed"].contains(item.text("state")), UUID(uuidString: item.text("chatId")) != nil,
                   UUID(uuidString: item.text("commandId")) != nil else { throw CoreError("This message is no longer available.") }
+            if self == .dismiss && item.text("key").hasPrefix("wake_failed:") { throw CoreError("An update that did not arrive is sent again, not dismissed.") }
             return Change("/api/chats/\(item.text("chatId"))/commands/\(item.text("commandId"))", "POST",
                           ["action": self == .retry ? "retry" : "dismiss"])
+        }
+    }
+}
+
+public extension CoreAPI {
+    /// A task's events through its newest: Core sends at most 200 after a cursor, so this reads on until a page reaches `lastSeq`.
+    func taskEvents(_ id: String) async throws -> [Record] {
+        guard UUID(uuidString: id) != nil else { throw CoreError("This task is not available.") }
+        var events: [Record] = [], cursor = 0
+        while true {
+            let page = try await call("/api/agent-tasks/\(id)/events", query: ["after": String(cursor)])
+            let more = page.records("events")
+            guard let next = more.last?.number("seq"), next > cursor else { return events }
+            events += more
+            cursor = next
+            if cursor >= page.number("lastSeq") ?? 0 { return events }
         }
     }
 }

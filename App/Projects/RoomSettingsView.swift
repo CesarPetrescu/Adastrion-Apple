@@ -17,6 +17,7 @@ struct RoomSettingsView: View {
     @State private var topic = ""
     @State private var confirm = ""
     @State private var deleting = false
+    @State private var pausing = false
     @State private var activity = ScreenActivity()
     private var can: Record { room.object("can") }
     private var thread: Bool { room.text("kind") == "thread" }
@@ -31,11 +32,8 @@ struct RoomSettingsView: View {
                     TextField("Topic",text:$topic,axis:.vertical).lineLimit(1...4)
                     if can.flag("rename") {
                         Button("Save name and topic") {
-                            let newName = name, newTopic = topic, oldName = room.text("title"), oldTopic = room.text("topic")
-                            change(nil) {
-                                if newName != oldName { try await send(.rename(newName)); await load() }
-                                if newTopic != oldTopic { try await send(.topic(newTopic)) }
-                            }
+                            // one PATCH of the edited fields at the loaded revision: a concurrent change answers 409
+                            change(.details(name:name == room.text("title") ? nil : name,topic:topic == room.text("topic") ? nil : topic))
                         }.disabled(name == room.text("title") && topic == room.text("topic"))
                     } else { Text("The chat's creator or the project owner can change these.").font(.caption) }
                 }.disabled(!can.flag("rename"))
@@ -60,7 +58,7 @@ struct RoomSettingsView: View {
                         Text("Project default · " + label(agent.text("effectiveMode"))).tag("")
                         ForEach(RoomChange.modes.indices,id:\.self) { i in Text(RoomChange.modes[i].1).tag(RoomChange.modes[i].0) }
                     }.disabled(!agent.object("can").flag("configure"))
-                    Toggle("Pause all agents",isOn:Binding(get:{ !room.text("pausedAt").isEmpty },set:{ change(.pause($0)) }))
+                    Toggle("Pause all agents",isOn:Binding(get:{ !room.text("pausedAt").isEmpty },set:{ if $0 { pausing = true } else { change(.pause(false)) } }))
                         .disabled(!room.text("pausedAt").isEmpty && !can.flag("brakeOff"))
                 } header: { Text("Agent") } footer: {
                     Text(room.text("pausedAt").isEmpty ? "Pausing stops every agent here at its next step until someone resumes." :
@@ -95,6 +93,9 @@ struct RoomSettingsView: View {
         .disabled(activity.busy)
         .navigationTitle(thread ? "Thread settings" : "Chat settings")
         .task { await load() }
+        .confirmationDialog("Pause every agent in #\(room.text("title"))?",isPresented:$pausing,titleVisibility:.visible) {
+            Button("Pause agents",role:.destructive) { change(.pause(true)) }
+        } message: { Text("Each agent stops at its next step and nothing new starts until someone resumes.") }
         .confirmationDialog(thread ? "Delete this thread?" : "Delete #\(room.text("title"))?",isPresented:$deleting,titleVisibility:.visible) {
             Button("Delete",role:.destructive) {
                 change(.delete(confirm:confirm)) { dismiss() }

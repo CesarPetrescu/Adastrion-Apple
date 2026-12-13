@@ -153,6 +153,7 @@ struct ToolsView: View {
             }
         }
         .navigationTitle("Tools")
+        .refreshesAccount(workspace)
         .toolbar { Button("Done") { dismiss() } }
         .sheet(item:$page) { PageSheet(workspace:workspace,page:$0) }
     }

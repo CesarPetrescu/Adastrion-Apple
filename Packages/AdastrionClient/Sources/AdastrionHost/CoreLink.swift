@@ -30,7 +30,7 @@ public actor CoreLink {
     var skew: TimeInterval = 0
     var refreshing: Task<String, Error>?
 
-    public init(state: HostState, session: URLSession = .shared, persist: Bool = true) throws {
+    public init(state: HostState, session: URLSession? = nil, persist: Bool = true) throws {
         guard let url = URL(string: state.server), ["https", "http"].contains(url.scheme ?? ""), url.host != nil else {
             throw HostError("invalid_input", "Enter the server's address, like https://chat.example.com.")
         }
@@ -39,8 +39,19 @@ public actor CoreLink {
         }
         self.state = state
         origin = url
-        self.session = session
+        self.session = session ?? URLSession(configuration: Self.configuration(), delegate: NoRedirect(), delegateQueue: nil)
         self.persist = persist
+    }
+
+    /// Ephemeral, without cookies, a credential store or a cache, like the app's CoreAPI: a device call carries only its
+    /// bearer token and signature. Its session also refuses redirects (NoRedirect).
+    public static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCredentialStorage = nil
+        c.urlCache = nil
+        return c
     }
 
     public func update(_ change: (inout HostState) -> Void) throws {
@@ -211,5 +222,14 @@ public actor CoreLink {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         for (k, v) in try signed("GET", "/api/code/connect", bind: token) { req.setValue(v, forHTTPHeaderField: k) }
         return req
+    }
+}
+
+/// A device call is answered by Core itself or fails: a redirect (with a refresh token or a model prompt in its body)
+/// is never followed.
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

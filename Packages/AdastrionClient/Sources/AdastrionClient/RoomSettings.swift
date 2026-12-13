@@ -3,7 +3,9 @@ import Foundation
 
 /// Group chat and thread settings, and starting a thread on a message. Core checks every permission again.
 public enum RoomChange {
-    case rename(String), topic(String), archived(Bool), delete(confirm: String), restore
+    /// Only the edited fields (nil = unchanged), in one PATCH at the revision the form was loaded from.
+    case details(name: String?, topic: String?)
+    case archived(Bool), delete(confirm: String), restore
     case mode(String?), pause(Bool), follow(Bool)
     case thread(Record)
 
@@ -34,13 +36,18 @@ public enum RoomChange {
             return Change(root,"PATCH",fields.merging(["expectedRevision":revision]) { a, _ in a })
         }
         switch self {
-        case .rename(let input):
-            let name = Self.slug(input)
-            guard name.range(of:"^[a-z0-9][a-z0-9_-]{0,79}$",options:.regularExpression) != nil else {
-                throw CoreError("Use lower-case letters, digits, - or _.")
+        case .details(let input, let topic):
+            var fields: [String:Any] = [:]
+            if let input {
+                let name = Self.slug(input)
+                guard name.range(of:"^[a-z0-9][a-z0-9_-]{0,79}$",options:.regularExpression) != nil else {
+                    throw CoreError("Use lower-case letters, digits, - or _.")
+                }
+                fields["title"] = name
             }
-            return try patch("rename",["title":name])
-        case .topic(let text): return try patch("rename",["topic":String(text.prefix(500))])
+            if let topic { fields["topic"] = String(topic.prefix(500)) }
+            guard !fields.isEmpty else { throw CoreError("Nothing changed.") }
+            return try patch("rename",fields)
         case .archived(let on): return try patch("archive",["archived":on])
         case .delete(let confirm):
             guard can.flag("delete") else { throw CoreError("Only the chat's creator or the project owner can delete it.") }
