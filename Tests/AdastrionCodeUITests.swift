@@ -45,7 +45,7 @@ final class AdastrionCodeUITests: XCTestCase {
     }
 
     @MainActor
-    private func checkScreen(_ entry: String, _ expected: String, _ name: String) {
+    @discardableResult private func checkScreen(_ entry: String, _ expected: String, _ name: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--test-workspace"]
@@ -63,12 +63,28 @@ final class AdastrionCodeUITests: XCTestCase {
         image.name = name
         image.lifetime = .keepAlways
         add(image)
+        return app
     }
 
     @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
     @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
     @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }
-    @MainActor func testInvitations() { checkScreen("projects", "invitation-accept", "Invitations") }
+    @MainActor func testInvitations() {
+        let app = checkScreen("projects", "invitation-accept", "Invitations")
+        #if os(iOS)
+        for id in ["manage-project-hiking","project-groups","group-bd5ce597-dcaa-449c-b95e-86a33352d804"] {
+            let item = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:12),id)
+            if !item.isHittable { app.swipeUp() }
+            item.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Meet at the trailhead."].waitForExistence(timeout:12))
+        let group = XCTAttachment(screenshot:app.screenshot())
+        group.name = "Group conversation"
+        group.lifetime = .keepAlways
+        add(group)
+        #endif
+    }
 
     @MainActor
     func testRecoveryDoesNotSendUntilRequested() throws {

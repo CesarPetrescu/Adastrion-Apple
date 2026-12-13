@@ -213,6 +213,25 @@ public final class CoreAPI {
         return entry
     }
 
+    public func stage(_ file: DraftFile, in room: String) async throws -> Record {
+        guard UUID(uuidString:room) != nil else { throw CoreError("Select a group conversation.") }
+        let result = try await multipart(file,path:"/api/rooms/\(room)/files",query:[:])
+        guard let item = result.records("files").first, item.text("roomId") == room, item.text("state") == "staged" else {
+            throw CoreError("Attachment was not confirmed.")
+        }
+        return item
+    }
+
+    public func downloadGroupFile(_ item: Record, in room: String) async throws -> Data {
+        guard UUID(uuidString:item.id) != nil, item.text("roomId") == room, item.text("state") == "ready",
+              let size = item.number("size"), size >= 0, size <= 32*1024*1024 else {
+            throw CoreError("Select an available file up to 32 MB.")
+        }
+        let bytes = try await perform(request("/api/room-files/\(item.id)",query:["download":"1"])).0
+        guard bytes.count == size else { throw CoreError("The attachment size changed.") }
+        return bytes
+    }
+
     public func workspaceUpload(_ file: DraftFile, chat: String, path: String) async throws {
         guard UUID(uuidString:chat) != nil else { throw CoreError("Select an available workspace.") }
         let reply = try await multipart(file,path:"/api/chats/\(chat)/files/upload",query:["path":path])

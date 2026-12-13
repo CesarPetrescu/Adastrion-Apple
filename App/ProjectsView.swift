@@ -32,7 +32,7 @@ struct ProjectsView: View {
                         ProjectEditor(workspace:workspace, group:project)
                     } label: {
                         LabeledContent(project.text("name"), value:project.text("role").capitalized)
-                    }
+                    }.accessibilityIdentifier("manage-project-" + project.id)
                 }
                 if workspace.projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
             }
@@ -92,6 +92,7 @@ struct ProjectEditor: View {
             }
             Section("Collaboration") {
                 NavigationLink("Group chats") { GroupsView(workspace:workspace,group:group) }
+                    .accessibilityIdentifier("project-groups")
                 Button("Project board") { page = .board(group.id) }
                 Button("Coordinator and workers") { page = .coordinator(group.id) }
                 Button("Continuous work") { page = .continuous(group.id) }

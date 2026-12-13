@@ -53,6 +53,14 @@ public struct Transcript {
         return history.filter { !ids.contains($0.id) } + live
     }
 
+    public func matches(_ query: String) -> [String] {
+        let term = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        return posts.filter {
+            $0.text.localizedStandardContains(term) || $0.tool.localizedStandardContains(term)
+        }.map(\.id)
+    }
+
     private mutating func state(_ run: Record) {
         running = run.flag("running")
         questions = run.records("pendingUi")

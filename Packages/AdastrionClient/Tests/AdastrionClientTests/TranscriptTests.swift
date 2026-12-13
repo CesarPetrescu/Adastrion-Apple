@@ -3,6 +3,18 @@ import XCTest
 @testable import AdastrionClient
 
 final class TranscriptTests: XCTestCase {
+    func testFindInConversationKeepsTheOriginalTimeline() {
+        var t = Transcript()
+        let rows: [[String:Any]] = [
+            ["entryId":"a","message":["role":"user","timestamp":1,"content":"Notes for the café"]],
+            ["entryId":"b","message":["role":"assistant","timestamp":2,"content":"Hello"]]
+        ]
+        t.page(Record(["messages":rows]))
+        XCTAssertEqual(t.matches("  CAFÉ "),[t.posts[0].id])
+        XCTAssertTrue(t.matches(" ").isEmpty)
+        XCTAssertEqual(t.posts.count,2)
+    }
+
     let assistant: [String: Any] = ["role": "assistant", "timestamp": 10, "content": [["type":"text", "text":"Hello"]]]
     func testReconnectionAndHistory() {
         var t = Transcript()

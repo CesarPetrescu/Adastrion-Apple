@@ -10,6 +10,9 @@ struct ConversationView: View {
     @State private var transfers = false
     @State private var inspector = false
     @State private var settings = false
+    @State private var finding = false
+    @State private var query = ""
+    @State private var matchID: String?
     @State private var follow = true
     @State private var preview: DraftFile?
     private var draft: PromptDraft { workspace.drafts[chat.id] ?? PromptDraft() }
@@ -64,6 +67,7 @@ struct ConversationView: View {
                 Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") {
                     advanced = chat.isCode ? .codeChat(chat.id) : .chat(chat.id)
                 }
+                Button("Find in conversation",systemImage:"magnifyingglass") { finding = true; follow = false }
                 Button("Reload conversation") { Task { await workspace.load(chat.id) } }
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
@@ -136,6 +140,7 @@ struct ConversationView: View {
 
     private var transcript: some View {
         ScrollViewReader { reader in
+            if finding { findBar }
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:20) {
                     if workspace.timeline.before != nil {
@@ -149,6 +154,8 @@ struct ConversationView: View {
                     }
                     ForEach(posts) { post in
                         PostView(api:workspace.api,post:post)
+                            .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
+                            .id(post.id)
                     }
                     if running {
                         HStack {
@@ -162,9 +169,42 @@ struct ConversationView: View {
                 .frame(maxWidth:780,alignment:.leading).padding(18).frame(maxWidth:.infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of:matchID) {
+                if let matchID { reader.scrollTo(matchID,anchor:.center) }
+            }
             .onChange(of:workspace.scrollEvent) { _,_ in if follow { reader.scrollTo("end",anchor:.bottom) } }
             .onChange(of:follow) { _,enabled in if enabled { reader.scrollTo("end",anchor:.bottom) } }
         }
+    }
+
+    private var findBar: some View {
+        let matches = workspace.timeline.matches(query)
+        let position = matchID.flatMap { matches.firstIndex(of:$0) }
+        return VStack(alignment:.leading,spacing:5) {
+            HStack {
+                TextField("Find in loaded messages",text:$query).textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled().onSubmit { move(1,in:matches) }
+                if !query.isEmpty { Text("\(position.map { $0 + 1 } ?? 0)/\(matches.count)").font(.caption.monospacedDigit()) }
+                Button("Previous",systemImage:"chevron.up") { move(-1,in:matches) }.disabled(matches.isEmpty)
+                Button("Next",systemImage:"chevron.down") { move(1,in:matches) }.disabled(matches.isEmpty)
+                Button("Close search",systemImage:"xmark.circle") { finding = false; query = ""; matchID = nil }
+            }.labelStyle(.iconOnly)
+            if workspace.timeline.before != nil {
+                Button("Search earlier messages") { Task { await workspace.load(chat.id,older:true) } }
+                    .font(.caption).disabled(workspace.historyLoading)
+            }
+        }
+        .padding(10)
+        .onChange(of:query) { matchID = matches.last }
+        .onChange(of:matches) {
+            if !matches.contains(matchID ?? "") { matchID = matches.last }
+        }
+    }
+
+    private func move(_ step: Int, in matches: [String]) {
+        guard !matches.isEmpty else { return }
+        let current = matchID.flatMap { matches.firstIndex(of:$0) } ?? 0
+        matchID = matches[(current + step + matches.count) % matches.count]
     }
 
     private var composer: some View {

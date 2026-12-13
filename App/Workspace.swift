@@ -463,6 +463,12 @@ private final class TestServer: URLProtocol {
         case "/api/chats/sample/handoff-files": body = #"{"entries":[{"type":"file","name":"Trail.swift","size":12}]}"#
         case "/api/chats/sample/file-transfers": body = #"{"transfers":[]}"#
         case "/api/file-transfer-targets": body = #"{"targets":[]}"#
+        case "/api/rooms/status": body = #"{"enabled":true}"#
+        case "/api/projects/hiking/rooms": body = #"{"rooms":[{"id":"bd5ce597-dcaa-449c-b95e-86a33352d804","title":"Trail crew","unread":1}]}"#
+        case "/api/rooms/bd5ce597-dcaa-449c-b95e-86a33352d804": body = #"{"room":{"id":"bd5ce597-dcaa-449c-b95e-86a33352d804","projectId":"hiking","title":"Trail crew","can":{"post":true}}}"#
+        case "/api/rooms/bd5ce597-dcaa-449c-b95e-86a33352d804/prefs": body = #"{"prefs":{"level":"mentions"}}"#
+        case "/api/rooms/bd5ce597-dcaa-449c-b95e-86a33352d804/messages":
+            body = #"{"messages":[{"id":"10c6ef73-c447-45be-b043-08879233922b","roomId":"bd5ce597-dcaa-449c-b95e-86a33352d804","seq":1,"senderName":"Casey","senderKind":"person","body":"Meet at the trailhead."}]}"#
         case "/api/agent-routines": body = #"{"routines":[]}"#
         default:
             if url.path.hasSuffix("/prompt") { body = #"{"ok":true}"# }

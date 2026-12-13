@@ -9,7 +9,7 @@ struct GroupsView: View {
     @State private var title = ""
     @State private var topic = ""
     @State private var key = UUID().uuidString
-    @State private var page: ServerPage?
+    @State private var selected: Record?
     @State private var problem: String?
     @State private var busy = false
     @State private var archived = false
@@ -21,12 +21,17 @@ struct GroupsView: View {
             Toggle("Show archived",isOn:$archived)
             Section("Group chats") {
                 ForEach(rooms) { room in
-                    Button { page = .group(group.id,room.id) } label: {
+                    Button { selected = room } label: {
                         VStack(alignment:.leading) {
-                            Text(room.text("title"))
+                            HStack {
+                                Text(room.text("title"))
+                                if let unread = room.number("unread"), unread > 0 {
+                                    Text("\(unread) unread").font(.caption.bold())
+                                }
+                            }
                             if !room.text("topic").isEmpty { Text(room.text("topic")).font(.caption) }
                         }
-                    }
+                    }.accessibilityIdentifier("group-" + room.id)
                 }
                 if rooms.isEmpty && problem == nil { Text("No group chats here.").foregroundStyle(.secondary) }
             }
@@ -45,10 +50,18 @@ struct GroupsView: View {
             Button("Create") { create() }
             Button("Cancel",role:.cancel) {}
         }
-        .sheet(item:$page,onDismiss:{ Task { await reload() } }) { WebPanel(workspace:workspace,page:$0) }
+        .navigationDestination(isPresented:Binding(get:{selected != nil},set:{ if !$0 { selected = nil } })) {
+            if let selected { GroupConversation(workspace:workspace,project:group.id,id:selected.id) }
+        }
     }
     private func reload() async {
         do {
+            let status = try await workspace.api.call("/api/rooms/status")
+            guard status.flag("enabled") else {
+                rooms = []
+                problem = "Group chats aren’t enabled for this account."
+                return
+            }
             let response = try await workspace.api.call("/api/projects/\(group.id)/rooms",query:["archived":archived ? "1":"0"])
             guard !Task.isCancelled else { return }
             rooms = response.records("rooms")
@@ -65,7 +78,7 @@ struct GroupsView: View {
                 guard !room.id.isEmpty else { throw CoreError("Creation could not be verified.") }
                 title = ""; topic = ""
                 await reload()
-                page = .group(group.id,room.id)
+                selected = room
             } catch { problem = error.localizedDescription }
         }
     }
