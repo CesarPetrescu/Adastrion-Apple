@@ -174,8 +174,10 @@ struct ClientView: View {
         }
     }
 
-    /// The open chat's Files and transfers sheet can hold an unsaved text editor: navigation waits for it.
-    private var covered: Bool { workspace.transfersOpen != nil && workspace.transfersOpen == workspace.selected }
+    /// The open chat's Files and transfers or Workspace and tools sheet can hold an unsaved text editor: navigation waits.
+    private var covered: Bool {
+        workspace.selected != nil && [workspace.transfersOpen, workspace.toolsOpen].contains(workspace.selected)
+    }
 
     private func showLinkIfReady() {
         guard sheet == nil, let url = incoming else { return }

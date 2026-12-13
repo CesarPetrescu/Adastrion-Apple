@@ -45,6 +45,9 @@ public struct PromptDraft {
     /// (a missing upload, lost app control) before it looks up the key, so a refusal can't settle it:
     /// that post stays as it was and new content stays held until a send is confirmed or the composer is cleared.
     public private(set) var unresolved: String?
+    /// Core holds another message under `key` (409 request_key_reused): this one changed after an earlier version may
+    /// have been sent. Send stays off until the person sends it as a new message (`edit`).
+    public private(set) var conflict = false
     public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     public var holding: Bool { !heldText.isEmpty || !heldFiles.isEmpty }
     /// New content waits apart while a post is pending, unconfirmed or unresolved.
@@ -67,20 +70,21 @@ public struct PromptDraft {
         key = UUID().uuidString
         change(&self)
         attempt = nil
+        conflict = false
         if empty { unresolved = nil }
         release()
     }
 
-    public mutating func review(revision: Int?) {
-        edit(revision: revision)
-        self.revision = revision
-    }
+    /// The person kept this draft after Code session control changed: only the revision it goes under changes.
+    /// Key and behaviour stay, so Core still recognises a resend of a message it may hold (control is no part of it).
+    public mutating func review(revision: Int?) { self.revision = revision }
 
     /// Adds shared or generated content. While this draft is being delivered (`pending`, or posted
     /// and unconfirmed) it is held instead, so the posted body and its key stay as they were.
+    /// Held content is only ever added to: a replacement can't erase a share that waits.
     public mutating func add(_ value: String, files: [DraftFile] = [], replace: Bool = false, pending: Bool, revision: Int?) {
         if holds(pending: pending) {
-            heldText = replace ? value : Self.join(heldText, value)
+            heldText = Self.join(heldText, value)
             heldFiles += files
         } else {
             edit(revision: revision) { $0.text = replace ? value : Self.join($0.text, value); $0.files += files }
@@ -92,6 +96,12 @@ public struct PromptDraft {
 
     /// The answer to the post under `key` was lost.
     public mutating func lost() { if attempt != nil { unresolved = key } }
+
+    /// Core holds another message under this key.
+    public mutating func reused() {
+        unresolved = key
+        conflict = true
+    }
 
     /// Core refused this post. If an earlier post of the same key may have arrived, nothing changes.
     /// Otherwise Core saved nothing: the draft is open again, with held content added.
@@ -118,6 +128,22 @@ public struct PromptDraft {
         return draft
     }
 
+    /// A Code message's control fields: who sends it, under the revision it was reviewed for. They are no part of the
+    /// message's identity, so a retry of a cached body carries the current ones.
+    public func control(for chat: Record, controller: Controller, device: Record?) throws -> [String: Any] {
+        guard chat.isCode else { return [:] }
+        guard controller.supports(device), device?.id == chat.execution.text("deviceId"),
+              device?.flag("online") == true, !chat.archived else {
+            throw CoreError("This Code session is read-only.")
+        }
+        guard let revision, revision == chat.execution.number("controllerRevision") else {
+            throw CoreError("Session control changed. Review the current controller before sending.")
+        }
+        let holder = chat.execution.object("controller")
+        guard holder.id.isEmpty || controller.owns(holder) else { throw CoreError("Take control before sending.") }
+        return ["client": controller.fields, "expectedControllerRevision": revision]
+    }
+
     /// What one message can carry: 8 photos up to 22 MB in total and 10 documents.
     public static func limit(_ files: [DraftFile]) throws {
         let photos = files.filter(\.image)
@@ -134,19 +160,7 @@ public struct PromptDraft {
         var body: [String: Any] = ["text": text, "clientId": key]
         if let attempt { if !attempt.isEmpty { body["behavior"] = attempt } }
         else if running { body["behavior"] = followUp ? "followUp" : "steer" }
-        if chat.isCode {
-            guard controller.supports(device), device?.id == chat.execution.text("deviceId"),
-                  device?.flag("online") == true, !chat.archived else {
-                throw CoreError("This Code session is read-only.")
-            }
-            guard let revision, revision == chat.execution.number("controllerRevision") else {
-                throw CoreError("Session control changed. Review the current controller before sending.")
-            }
-            let holder = chat.execution.object("controller")
-            guard holder.id.isEmpty || controller.owns(holder) else { throw CoreError("Take control before sending.") }
-            body["client"] = controller.fields
-            body["expectedControllerRevision"] = revision
-        }
+        body.merge(try control(for: chat, controller: controller, device: device)) { $1 }
         try Self.limit(files)
         let photos = files.filter(\.image)
         let docs = files.filter { !$0.image }

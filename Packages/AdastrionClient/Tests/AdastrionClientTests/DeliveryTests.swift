@@ -84,6 +84,66 @@ final class PendingDraftTests: XCTestCase {
         XCTAssertNotNil(restored.attempt)
     }
 
+    /// B2: a replacing choice can't erase a held share: while content is held, it is added to what waits.
+    func testReplaceNeverErasesAHeldShare() throws {
+        var d = PromptDraft()
+        d.updateText("X", revision:nil)
+        d.posting(try d.body(for:chat, controller:c, device:nil, running:false))
+        d.lost()
+        d.add("Y", pending:false, revision:nil)
+        d.updateText("X2", revision:nil)
+        XCTAssertTrue(d.holds(pending:false))
+        d.add("Choice", replace:true, pending:false, revision:nil)
+        XCTAssertEqual([d.text, d.heldText], ["X2", "Y\n\nChoice"])
+        // With nothing held, Replace replaces the composer.
+        var open = PromptDraft()
+        open.updateText("Typed", revision:nil)
+        open.add("Choice", replace:true, pending:false, revision:nil)
+        XCTAssertEqual(open.text, "Choice")
+    }
+
+    /// A restored Code message kept after control changed goes out under its first key and behaviour,
+    /// with the current control fields.
+    func testReviewKeepsTheKeyAndRefreshesControl() throws {
+        let device = Record(["id":"mac", "online":true, "appleControl":true])
+        let code = Record(["id":"c", "execution":["kind":"device", "deviceId":"mac", "controllerRevision":4]])
+        var d = PromptDraft()
+        d.updateText("Run it", revision:4)
+        let first = try d.body(for:code, controller:c, device:device, running:true)
+        d.posting(first)
+        let origin = try Origin("https://example.invalid")
+        var restored = try XCTUnwrap(DraftSnapshot(origin:origin, user:"u", client:"p", drafts:["c":d])
+            .restore(origin:origin, user:"u", client:"p")?["c"])
+        let moved = code.merging(["execution":code.execution.merging(["controllerRevision":6]).fields])
+        XCTAssertThrowsError(try restored.control(for:moved, controller:c, device:device))
+        restored.review(revision:6)
+        XCTAssertEqual(restored.key, d.key)
+        let again = try restored.body(for:moved, controller:c, device:device, running:false)
+        XCTAssertEqual(again["clientId"] as? String, d.key)
+        XCTAssertEqual(again["behavior"] as? String, "steer")
+        XCTAssertEqual(again["expectedControllerRevision"] as? Int, 6)
+        XCTAssertEqual(try restored.control(for:moved, controller:c, device:device)["expectedControllerRevision"] as? Int, 6)
+    }
+
+    /// A 409 request_key_reused: Core holds another message under the key. Held content stays apart and only
+    /// an explicit new send (a new key) clears the conflict.
+    func testReusedKeyNeedsANewSend() throws {
+        var d = PromptDraft()
+        d.updateText("X", revision:nil)
+        let key = d.key
+        d.posting(try d.body(for:chat, controller:c, device:nil, running:false))
+        d.add("Y", pending:false, revision:nil)
+        d.reused()
+        d.refused()
+        XCTAssertTrue(d.conflict)
+        XCTAssertEqual([d.key, d.text, d.heldText], [key, "X", "Y"])
+        d.edit(revision:nil)
+        XCTAssertFalse(d.conflict)
+        XCTAssertNotEqual(d.key, key)
+        XCTAssertEqual([d.text, d.heldText], ["X", "Y"])
+        XCTAssertEqual(d.next(revision:nil)?.text, "Y")
+    }
+
     /// #5: one limit for what a message carries, applied to the draft that receives new files.
     func testAttachmentLimit() throws {
         let photo = DraftFile(name:"p.jpg", data:Data(count:4), image:true)

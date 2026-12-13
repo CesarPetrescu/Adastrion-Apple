@@ -157,9 +157,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(w.drafts["c"]?.text, "Y")
     }
 
-    /// #19: a Code retry that found the computer offline goes out when the session is back.
-    func testCodeRetryResumesWhenTheComputerReturns() async throws {
-        Core.lose = 1
+    private func codeWorkspace() throws -> (Workspace, Record) {
         let w = try workspace()
         w.codeEnabled = true
         w.devices = [Record(["id": "pc", "online": true, "appleControl": true])]
@@ -167,17 +165,70 @@ final class WorkspaceStoreTests: XCTestCase {
         let chat = Record(["id": "c", "execution": ["kind": "device", "deviceId": "pc", "workspaceId": "repo",
                                                     "connection": "online", "controllerRevision": 3]])
         w.chats = [chat]
+        return (w, chat)
+    }
+    private func session(_ w: Workspace, _ connection: String) {
+        w.receive(Record(["type": "code.session.updated", "chatId": "c", "connection": connection, "queue": [String]()]))
+    }
+
+    /// #19 and B5: a retry that found the computer away goes out once when its session is back.
+    /// Other failures keep their backoff: session updates don't send them.
+    func testCodeRetryResumesOnceWhenTheComputerReturns() async throws {
+        Core.lose = 1
+        let (w, chat) = try codeWorkspace()
         type("X", chat, in: w)
         let key = try XCTUnwrap(w.drafts["c"]).key
         await w.send(chat)
-        w.receive(Record(["type": "code.session.updated", "chatId": "c", "connection": "offline"]))
+        session(w, "online")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Core.sent("c"), [key], "a lost reply waits for its backoff")
+        session(w, "offline")
         await w.resend()
         XCTAssertEqual(Core.sent("c"), [key])
-        w.receive(Record(["type": "code.session.updated", "chatId": "c", "connection": "online"]))
+        session(w, "online")
         await eventually { Core.sent("c").count == 2 }
         XCTAssertEqual(Core.sent("c"), [key, key])
         await eventually { w.drafts["c"] == nil }
         XCTAssertNil(w.drafts["c"])
+        session(w, "online")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Core.sent("c").count, 2)
+    }
+
+    /// Edge case 1: a draft edited while its retry waits for the computer is not sent by that retry.
+    func testWaitingRetryNeverSendsNewText() async throws {
+        Core.lose = 1
+        let (w, chat) = try codeWorkspace()
+        type("X", chat, in: w)
+        await w.send(chat)
+        session(w, "offline")
+        await w.resend()
+        type("X, changed", chat, in: w)
+        session(w, "online")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Core.sent("c").count, 1)
+        XCTAssertEqual(w.drafts["c"]?.text, "X, changed")
+    }
+
+    /// A real 409 request_key_reused: Send stays off; Send as new takes a new key, and a held share follows.
+    func testReusedKeyOffersSendAsNew() async throws {
+        let w = try workspace()
+        let chat = Record(["id": "c"])
+        w.chats = [chat]
+        type("X", chat, in: w)
+        let key = try XCTUnwrap(w.drafts["c"]).key
+        Core.answer("POST /api/chats/c/prompt", 409, #"{"error":"request_key_reused","message":"Use a new message ID for different content."}"#)
+        await w.send(chat)
+        w.queueDraft(chat, text: "Y")
+        XCTAssertEqual(w.drafts["c"]?.conflict, true)
+        await w.send(chat)
+        XCTAssertEqual(Core.sent("c"), [key])
+        Core.answer("POST /api/chats/c/prompt", 202, #"{"ok":true,"commandId":"2"}"#)
+        await w.sendAsNew(chat)
+        let sent = Core.sent("c")
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertNotEqual(sent.last, key)
+        XCTAssertEqual(w.drafts["c"]?.text, "Y")
     }
 
     /// #5: a picker file that finishes during a send waits for the next draft, within that draft's limits.
