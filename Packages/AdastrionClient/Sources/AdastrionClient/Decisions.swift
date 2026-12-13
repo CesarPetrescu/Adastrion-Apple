@@ -85,6 +85,16 @@ public enum InboxAction {
     }
 }
 
+public enum TaskRead {
+    /// How far a task page marks seen: no further than both the task it shows and the events it loaded (a result that
+    /// landed after the task was read stays unread), and only past what is already seen.
+    public static func seen(task: Record, events: [Record]) -> Int? {
+        guard let tail = events.last?.number("seq"), let last = task.number("lastSeq") else { return nil }
+        let seq = min(tail, last)
+        return seq > (task.number("seenSeq") ?? 0) ? seq : nil
+    }
+}
+
 public extension CoreAPI {
     /// A task's events through its newest: Core sends at most 200 after a cursor, so this reads on until a page reaches `lastSeq`.
     func taskEvents(_ id: String) async throws -> [Record] {

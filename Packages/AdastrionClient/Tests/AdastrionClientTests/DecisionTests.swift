@@ -108,3 +108,15 @@ final class DecisionTests: XCTestCase {
         do { _ = try await api.taskEvents("nope"); XCTFail("not a task id") } catch {}
     }
 }
+
+final class TaskReadTests: XCTestCase {
+    func testSeenStopsAtWhatThePageShows() {
+        let events = [Record(["seq": 199]), Record(["seq": 201])]
+        // the task was read at 200; 201 (its result) landed during the events read: 201 stays unread
+        XCTAssertEqual(TaskRead.seen(task: Record(["lastSeq": 200, "seenSeq": 150]), events: events), 200)
+        // the task read again ran past the loaded events: no further than the tail
+        XCTAssertEqual(TaskRead.seen(task: Record(["lastSeq": 230, "seenSeq": 150]), events: events), 201)
+        XCTAssertNil(TaskRead.seen(task: Record(["lastSeq": 201, "seenSeq": 201]), events: events), "already seen")
+        XCTAssertNil(TaskRead.seen(task: Record(["lastSeq": 201]), events: []), "nothing loaded")
+    }
+}

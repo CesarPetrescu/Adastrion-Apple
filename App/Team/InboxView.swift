@@ -16,6 +16,8 @@ struct InboxView: View {
     @State private var retrying: Record?
     /// Commands sent again: their Retry stays off until a list read after the request ended (`.distantFuture`: in flight).
     @State private var resent: [String: Date] = [:]
+    /// Each read and each change bumps it: only the newest read applies, so an older one can't restore a row a change resolved.
+    @State private var reads = 0
 
     private func isUpdate(_ i: Record) -> Bool {
         i.text("kind") == "task" && ["completed","failed","cancelled"].contains(i.text("state")) || i.text("kind") == "watch_update"
@@ -139,6 +141,7 @@ struct InboxView: View {
         let command = item.text("commandId")
         // a retry that may have reached Core (even if its answer was lost) is never offered again before a fresh list
         if case .retry = action { resent[command] = .distantFuture }
+        reads += 1
         Task {
             defer { busy = false }
             var failure: String?
@@ -151,14 +154,17 @@ struct InboxView: View {
 
     private func load() async {
         let started = Date()
+        reads += 1
+        let read = reads
         do {
             async let attention = workspace.api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"])
             async let list = workspace.api.call("/api/agent-tasks")
             let (a, t) = try await (attention, list)
+            guard read == reads else { return }
             items = a.records("items")
             tasks = t.records("tasks")
             resent = resent.filter { $0.value >= started }
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch { if read == reads { problem = error.localizedDescription } }
     }
 }
