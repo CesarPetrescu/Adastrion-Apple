@@ -7,7 +7,11 @@ import Foundation
 /// receipts, open questions, stops and the replication of Pi's session file (the history clients read). Runs on the
 /// host's queue.
 final class Session {
+    /// meta.json's format: a newer one (or one this version cannot decode) is set aside, never guessed at.
+    static let format = 1
     struct Meta: Codable {
+        /// nil in files of the first version, which this one reads as 1.
+        var format: Int? = Session.format
         var chatId: String
         var workspaceId: String
         var cwd: String
@@ -25,8 +29,9 @@ final class Session {
         var startedAt = Date()
         var replica = Replica()
         var config: Data?
-        /// Core's prompts this session admitted, newest last, at most as many as the hello lists: saved (and flushed)
-        /// before the receipt and again before Pi gets one, so a restart never gives Pi a prompt twice.
+        /// Core's prompts this session admitted, newest last (the last `keptCommands`; the hello lists the newest
+        /// `helloCommands`): saved (and flushed) before the receipt and again before Pi gets one, so a restart never
+        /// gives Pi a prompt twice, and a prompt sent again gets the same outcome.
         var commands: [Command] = []
     }
     struct Replica: Codable, Equatable { var generation = 0, offset = 0, sha256 = sha256Hex(Data()) }
@@ -39,10 +44,16 @@ final class Session {
         var outcome: String?
         /// The engine generation it was given to.
         var generation: Int?
+        /// Why it failed (the prompt_failed code).
+        var code: String?
     }
-    static let helloCommands = 64
+    static let helloCommands = 64, keptCommands = 512
+    /// Core's codes it sends a prompt again for: a failure after admission is replayed as one it never retries.
+    static let retryable: Set<String> = ["device_offline", "device_updating", "update_pending", "workspace_unavailable", "workspace_busy",
+                                         "computer_busy", "stale_generation", "controller_held", "credentials_unavailable"]
 
-    unowned let host: CodeHost
+    /// Strong: a session finishing its cleanup keeps its host alive (CodeHost.shutdown drops them).
+    let host: CodeHost
     var meta: Meta
     let dir: URL
     var chatId: String { meta.chatId }
@@ -55,6 +66,14 @@ final class Session {
     private var cursor: (g: Int, s: Int)?
     private var replicating = false
     private var process: Process?
+    /// The running engine: its number (callbacks of an earlier one change nothing) and its processes' marker.
+    private var engine = 0
+    private var marker = ""
+    /// Bumped by a stop, close and shutdown: a launch that was waiting for Node, Pi or the extension does not happen.
+    private var launchToken = 0
+    /// An exited engine's tree is being swept: nothing launches before, and these wait for its result.
+    private var cleaning = false
+    private var afterExit: [(Bool, Int) -> Void] = []
     private var stdin: FileHandle?
     private var buffer = Data()
     private var stderrTail = Data()
@@ -81,12 +100,13 @@ final class Session {
     /// How long a stop waits for Pi's answer to its prompt and to the abort (the companion's ABORT_MS).
     static var abortTimeout: TimeInterval = 30
 
-    init(host: CodeHost, meta: Meta) throws {
+    /// `fresh`: a new session, saved now; a restored one is only read.
+    init(host: CodeHost, meta: Meta, fresh: Bool = true) throws {
         self.host = host
         self.meta = meta
         lost = Set(meta.commands.filter { $0.outcome == nil }.map(\.id))
         dir = try HostPaths.directory(HostPaths.home.appendingPathComponent("sessions/\(meta.chatId)"))
-        try save()
+        if fresh { try save() }
     }
 
     func save() throws { try HostPaths.write(try JSONEncoder().encode(meta), to: dir.appendingPathComponent("meta.json")) }
@@ -124,8 +144,8 @@ final class Session {
 
     /// What the hello says about this session.
     var hello: Frame {
-        let commands: [Frame] = meta.commands.map { c in
-            var e: Frame = ["id": c.id, "journaled": true, "givenToPi": c.givenToPi || lost.contains(c.id), "marker": c.marker]
+        let commands: [Frame] = meta.commands.suffix(Self.helloCommands).map { c in
+            var e: Frame = ["id": c.id, "journaled": true, "givenToPi": c.givenToPi || lost.contains(c.id) || c.outcome != nil, "marker": c.marker]
             if c.id == inFlight { e["pending"] = true }
             if c.outcome == "delivered", let g = c.generation { e["generation"] = g }
             return e
@@ -197,25 +217,30 @@ final class Session {
     /// its receipt again and is never given twice.
     func command(_ f: Frame, payload: Frame) {
         let id = f["commandId"] as? String ?? ""
-        guard let message = payload["message"] as? String else { return host.refuse(id, "bad_frame", "A prompt needs its message.") }
-        let atlas = payload["atlas"] as? Bool == true
-        if let e = host.allowed(meta.workspaceId, atlas: atlas) { return host.refuse(id, e.code, e.message) }
-        // one made for another engine is not admitted into this one: Core sends it again at the generation it learns
-        guard f["generation"] as? Int == generation else { return host.refuse(id, "stale_generation", "The session is at generation \(generation).") }
+        // sent again: its receipt again, never given twice; one that ended without Pi ends the same way, for good
         if let known = meta.commands.first(where: { $0.id == id }) {
-            receipt(id, given: known.givenToPi || lost.contains(id))
+            receipt(id, given: known.givenToPi || lost.contains(id) || known.outcome != nil)
             if lost.contains(id), known.outcome == nil {
-                record(id) { $0.outcome = "failed" }
+                fail(id, code: "prompt_lost", message: "The host restarted before Pi answered this prompt. Review the transcript before sending it again.")
                 try? save()
-                note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": "prompt_lost",
-                      "message": "The host restarted before Pi answered this prompt. Review the transcript before sending it again."])
+            } else if let outcome = known.outcome, outcome != "delivered" {
+                let code = known.code.map { Self.retryable.contains($0) ? "prompt_refused" : $0 } ?? (outcome == "stopped" ? "stopped" : "prompt_refused")
+                note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": code,
+                      "message": "This prompt already ended on this computer without running. Send it again as a new prompt."])
             }
             return
         }
+        guard let message = payload["message"] as? String else { return host.refuse(id, "bad_frame", "A prompt needs its message.") }
+        let atlas = payload["atlas"] as? Bool == true
+        if let e = refusal(atlas: atlas) { return host.refuse(id, e.code, e.message) }
+        // one made for another engine is not admitted into this one: Core sends it again at the generation it learns
+        guard f["generation"] as? Int == generation else { return host.refuse(id, "stale_generation", "The session is at generation \(generation).") }
+        // trimmed only once the admission is saved
+        let before = meta.commands
         meta.commands.append(Command(id: id))
-        if meta.commands.count > Self.helloCommands { meta.commands.removeFirst(meta.commands.count - Self.helloCommands) }
+        if meta.commands.count > Self.keptCommands { meta.commands.removeFirst(meta.commands.count - Self.keptCommands) }
         do { try save() } catch {
-            meta.commands.removeAll { $0.id == id }
+            meta.commands = before
             return host.refuse(id, "journal_unavailable", "This computer could not record the prompt: \(error.localizedDescription)")
         }
         let text = message.replacingOccurrences(of: #"^\[Core command [0-9a-f-]{36} [0-9a-f-]{36}\]\n"#, with: "", options: .regularExpression)
@@ -227,7 +252,7 @@ final class Session {
 
     /// Ends `id` without Pi: recorded and journaled as failed (`stopped` for a stop's).
     private func fail(_ id: String, code: String, message: String) {
-        record(id) { $0.outcome = code == "stopped" ? "stopped" : "failed" }
+        record(id) { $0.outcome = code == "stopped" ? "stopped" : "failed"; $0.code = code }
         note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": code, "message": String(message.prefix(2000))])
     }
 
@@ -246,7 +271,8 @@ final class Session {
     }
 
     private func deliver() {
-        guard inFlight == nil, let next = prompts.first else { return }
+        // a prompt that came during a stop waits for it: the stop's abort is not for its run
+        guard inFlight == nil, stops.isEmpty, let next = prompts.first else { return }
         // the grants as they are now, not as they were at admission
         if let e = refusal(atlas: next.atlas) { return failQueued(code: e.code, message: e.message) }
         guard ready else { return startEngine() }
@@ -271,7 +297,7 @@ final class Session {
                 note(["type": "prompt_delivered", "requestKey": key, "commandId": id,
                       "disposition": (r["data"] as? Frame)?["disposition"] as? String ?? "started"])
             } else {
-                record(id) { $0.outcome = "failed" }
+                record(id) { $0.outcome = "failed"; $0.code = "engine_error" }
                 note(["type": "prompt_failed", "requestKey": key, "commandId": id, "code": "engine_error",
                       "message": String((r["error"] as? String ?? "Pi refused the prompt.").prefix(2000))])
             }
@@ -286,19 +312,21 @@ final class Session {
     // MARK: Pi
 
     private func startEngine() {
-        guard !starting, process == nil else { return }
+        guard !starting, !cleaning, process == nil else { return }
         starting = true
+        let token = launchToken
         Task {
             do {
                 let runtime = try await host.runtime()
                 let ext = try await host.extensionPath()
                 host.queue.async { [self] in
-                    // revoked, forgotten or replaced while Node, Pi or the extension came: nothing starts
+                    // stopped, closed, revoked, forgotten or replaced while Node, Pi or the extension came: nothing starts
+                    guard token == launchToken else { return }
                     if let e = refusal(atlas: prompts.contains { $0.atlas }) { starting = false; return failQueued(code: e.code, message: e.message) }
                     launch(runtime, ext)
                 }
             } catch {
-                host.queue.async { self.failStart(error.localizedDescription) }
+                host.queue.async { if token == self.launchToken { self.failStart(error.localizedDescription) } }
             }
         }
     }
@@ -314,6 +342,9 @@ final class Session {
         meta.generation = max(meta.generation, journal.last?.g ?? 0) + 1
         try? save()
         keys = (model: "acm_" + Self.secret(), internal: "aci_" + Self.secret())
+        engine += 1
+        marker = UUID().uuidString.lowercased()
+        let e = engine, mark = marker
         do {
             let agent = try HostPaths.directory(dir.appendingPathComponent("pi"))
             try writeAgent(agent)
@@ -329,25 +360,31 @@ final class Session {
             output.fileHandleForReading.readabilityHandler = { [weak self] h in
                 let data = h.availableData
                 guard let self else { return }
-                self.host.queue.async { self.read(data) }
+                self.host.queue.async { if self.engine == e { self.read(data) } }
             }
             stderrTail = Data()
             errors.fileHandleForReading.readabilityHandler = { [weak self] h in
                 let d = h.availableData
                 if d.isEmpty { h.readabilityHandler = nil; return }
-                self?.host.queue.async { self?.stderrTail.append(d); if (self?.stderrTail.count ?? 0) > 8192 { self?.stderrTail = self!.stderrTail.suffix(4096) } }
+                guard let self else { return }
+                self.host.queue.async {
+                    guard self.engine == e else { return }
+                    self.stderrTail.append(d)
+                    if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
+                }
             }
             let g = generation
             p.terminationHandler = { [weak self] proc in
                 output.fileHandleForReading.readabilityHandler = nil
-                self?.host.queue.async { self?.exited(proc, generation: g, stderr: String(decoding: self?.stderrTail.suffix(1000) ?? Data(), as: UTF8.self)) }
+                self?.host.queue.async { self?.exited(proc, generation: g, marker: mark) }
             }
+            buffer = Data()
             try p.run()
             process = p
             stdin = input.fileHandleForWriting
             host.register(self)
             note(["type": "engine_started", "pid": Int(p.processIdentifier), "containment": "none"])
-            handshake(ext)
+            handshake(ext, engine: e)
         } catch {
             failStart("Pi could not start: \(error.localizedDescription)")
         }
@@ -366,7 +403,7 @@ final class Session {
         env["PI_CODING_AGENT_DIR"] = agent.path
         env["ADASTRION_API_URL"] = "http://127.0.0.1:\(host.gateway.port)"
         env["ADASTRION_HOLD_MS"] = "600000"
-        env[Sweep.variable] = chatId
+        env[Sweep.variable] = marker
         return env
     }
 
@@ -398,17 +435,20 @@ final class Session {
     }
 
     /// The extension's own command must be there, then it takes the internal key, then Pi says its session id.
-    private func handshake(_ ext: URL) {
+    private func handshake(_ ext: URL, engine e: Int) {
         call(["type": "get_commands"], timeout: 30) { [self] r in
+            guard engine == e else { return }
             let commands = ((r["data"] as? Frame)?["commands"] as? [Frame]) ?? []
             guard commands.filter({ $0["name"] as? String == "adastrion-auth" }).count == 1 else {
                 return engineFailed("The Adastrion Pi extension did not load.")
             }
             call(["type": "prompt", "message": "/adastrion-auth \(keys.internal)"], timeout: 630) { [self] r in
+                guard engine == e else { return }
                 guard r["success"] as? Bool == true, (r["data"] as? Frame)?["disposition"] as? String == "handled" else {
                     return engineFailed("The Adastrion Pi extension refused its key: \(r["error"] as? String ?? "no answer")")
                 }
                 call(["type": "get_state"], timeout: 30) { [self] r in
+                    guard engine == e, process != nil else { return }
                     let state = r["data"] as? Frame ?? [:]
                     note(["type": "engine_ready", "nativeSessionId": state["sessionId"] as? String ?? "", "harnessVersion": PiRuntime.piVersion])
                     ready = true
@@ -422,12 +462,21 @@ final class Session {
 
     private func engineFailed(_ message: String) {
         lastError = message
-        process?.terminate()
+        if let process { end(process) }
     }
 
-    private func exited(_ p: Process, generation g: Int, stderr: String) {
+    /// SIGTERM, then SIGKILL if Pi is still there 3 s later.
+    private func end(_ p: Process) {
+        p.terminate()
+        let pid = p.processIdentifier
+        host.queue.asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(pid, SIGKILL) } }
+    }
+
+    private func exited(_ p: Process, generation g: Int, marker mark: String) {
         guard p === process else { return }
+        let stderr = String(decoding: stderrTail.suffix(1000), as: UTF8.self)
         process = nil; stdin = nil; ready = false; starting = false
+        cleaning = true
         host.unregister(self)
         let pending = waiting
         waiting = [:]
@@ -436,17 +485,22 @@ final class Session {
         running = false
         for id in Array(questions.keys) { resolve(id, outcome: "expired", by: "host", reason: "engine_exited") }
         let reason = p.terminationReason == .exit ? "exit" : "signal", code = Int(p.terminationStatus)
-        sweep(keep: nil) { [self] empty, _ in
+        // its own tree only (its marker), and no new engine before that is done
+        sweep(mark, keep: nil) { [self] empty, killed in
             note(["type": "engine_exited", "reason": reason, "code": code, "cleanup": "unconfirmed", "empty": empty], at: g)
+            cleaning = false
+            let waiters = afterExit
+            afterExit = []
+            waiters.forEach { $0(empty, killed) }
             replicate()
             host.changed()
+            deliver()
         }
-        if !prompts.isEmpty { deliver() }
     }
 
-    /// Kills what is left of this session's tree (Pi itself kept when `keep` names it), off the host's queue.
-    private func sweep(keep: pid_t?, _ done: @escaping (Bool, Int) -> Void) {
-        let marker = chatId
+    /// Kills what is left of the tree of the engine `marker` names (Pi itself kept when `keep` names it), off the
+    /// host's queue. `empty` only when a complete look found none.
+    private func sweep(_ marker: String, keep: pid_t?, _ done: @escaping (Bool, Int) -> Void) {
         DispatchQueue.global().async { [self] in
             let r = Sweep.sweep(marker, keep: keep)
             host.queue.async { done(r.empty, r.killed) }
@@ -558,7 +612,7 @@ final class Session {
             }
             return host.channel.send(ack)
         }
-        guard let q = questions[id], ready, (f["generation"] as? Int).map({ $0 == q.generation }) ?? true else {
+        guard let q = questions[id], ready, f["generation"] as? Int == q.generation else {
             ack["status"] = "invalid"
             return host.channel.send(ack)
         }
@@ -577,9 +631,11 @@ final class Session {
 
     /// Stops the run: prompts not yet given to Pi fail as stopped; a prompt Pi has not answered is waited for (Pi
     /// ignores an abort before it answers); then Pi's queue is cleared, its questions cancelled and its run aborted, and
-    /// whatever of the tree is left besides Pi is killed. Confirmed only when Pi acknowledged the abort and no marked
-    /// process is left; the cleanup is always unconfirmed (a process can drop the marker). Concurrent stops share one;
-    /// one of Core's for another generation is refused.
+    /// whatever of the engine's tree is left besides Pi is killed. A Pi still starting is ended with its tree, and a
+    /// launch still to come is cancelled. Confirmed only when Pi acknowledged the abort (or was ended) and a complete
+    /// look found no process of its tree; the cleanup is always unconfirmed (a process can drop the marker). Prompts
+    /// that arrive meanwhile wait for the stop. Concurrent stops share one; one of Core's for another generation is
+    /// refused.
     func stop(_ f: Frame, by: String = "core") {
         let key = f["requestKey"] as? String ?? "stop:\(UUID().uuidString.lowercased())"
         if f["type"] != nil, f["generation"] as? Int != generation {
@@ -590,8 +646,8 @@ final class Session {
         stops.append((f, key, by))
         guard stops.count == 1 else { return }
         let g = generation
-        let finish = { [self] (abortAcked: Bool, empty: Bool, killed: Int) in
-            let confirmed = abortAcked && empty
+        let finish = { [self] (abortAcked: Bool, ended: Bool, empty: Bool, killed: Int) in
+            let confirmed = (abortAcked || ended) && empty
             for s in stops {
                 note(["type": "stop_result", "by": s.by, "requestKey": s.key, "generation": g, "confirmed": confirmed, "cleanup": "unconfirmed",
                       "abortAcked": abortAcked, "killed": killed])
@@ -602,11 +658,21 @@ final class Session {
             stops = []
             if confirmed { running = false }
             host.changed()
+            deliver()
         }
         let halt = { [self] in
-            guard ready, let pid = process?.processIdentifier else {
-                return sweep(keep: process?.processIdentifier) { finish(true, $0, $1) }
+            guard ready, let p = process else {
+                launchToken += 1
+                if let p = process {
+                    // Pi is still starting: no run to abort, so it ends with its tree
+                    afterExit.append { finish(false, true, $0, $1) }
+                    return end(p)
+                }
+                starting = false
+                if cleaning { return afterExit.append { finish(false, true, $0, $1) } }
+                return finish(false, true, true, 0)
             }
+            let pid = p.processIdentifier, mark = marker
             write(["type": "clear_queue"])
             for (id, q) in questions where q.generation == generation {
                 write(["type": "extension_ui_response", "id": id, "cancelled": true])
@@ -615,10 +681,10 @@ final class Session {
             var acked: Bool?
             call(["type": "abort"], timeout: Self.abortTimeout) { [self] r in
                 acked = r["success"] as? Bool == true
-                sweep(keep: pid) { finish(acked!, $0, $1) }
+                sweep(mark, keep: pid) { finish(acked!, false, $0, $1) }
             }
             // Pi's abort waits for the tools it ends: what it cannot end is killed meanwhile, Pi itself kept
-            host.queue.asyncAfter(deadline: .now() + 5) { [self] in if acked == nil { sweep(keep: pid) { _, _ in } } }
+            host.queue.asyncAfter(deadline: .now() + 5) { [self] in if acked == nil { sweep(mark, keep: pid) { _, _ in } } }
         }
         guard inFlight != nil else { return halt() }
         // Pi answers a prompt after its preflight, and an abort before that answer is a no-op: wait for the answer,
@@ -629,13 +695,24 @@ final class Session {
         host.queue.asyncAfter(deadline: .now() + Self.abortTimeout) { [self] in
             guard !waited else { return }
             waited = true
-            finish(false, false, 0)
-            answered.append { [self] in write(["type": "clear_queue"]); call(["type": "abort"], timeout: Self.abortTimeout) { _ in } }
+            finish(false, false, false, 0)
+            answered.insert({ [self] in write(["type": "clear_queue"]); call(["type": "abort"], timeout: Self.abortTimeout) { _ in } }, at: 0)
         }
     }
 
-    /// Ends the Pi process (forget folder, sign-out, quit).
-    func close() { process?.terminate() }
+    /// Ends the Pi process (forget folder) and any launch still to come.
+    func close() {
+        launchToken += 1
+        if let process { end(process) } else { starting = false }
+    }
+
+    /// Ends this session's Pi for good (sign-out, Quit, the command's exit): queued prompts fail, nothing launches any
+    /// more, and `done` runs once Pi exited and its tree was swept.
+    func shutdown(_ done: @escaping () -> Void) {
+        failQueued(code: "stopped", message: "This computer stopped hosting Code work.")
+        close()
+        if process != nil || cleaning { afterExit.append { _, _ in done() } } else { done() }
+    }
 
     static func secret() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64URL }
 }

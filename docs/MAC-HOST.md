@@ -15,7 +15,7 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 
 | Area | Done |
 | --- | --- |
-| Sign-in | Device code grant with a fresh Ed25519 installation key and signed polls. Approved by the account in a browser, then accepted at this Mac (account shown, disclosure, "yes", device name). Unaccepted credentials do no remote work, and the Mac app revokes them at its next launch. Refresh, revoke and rename are supported. |
+| Sign-in | Device code grant with a fresh Ed25519 installation key and signed polls. Approved by the account in a browser, then accepted at this Mac (account shown, disclosure, "yes", device name). A sign-in not accepted yet is kept apart from the accepted one and replaces it only when accepted. Unaccepted credentials do no remote work, and the next launch or login revokes them. Refresh, revoke and rename are supported. |
 | Channel | Authenticated WebSocket with a signed upgrade. Covers hello, capabilities, `auth.renew` before expiry, ping, the replication flow window, close codes (revoked, replaced, update required, disabled) and backoff with jitter. |
 | Capabilities | `replication`, `control`, `controller.apple`, `files`, `sessions.start`, `sessions.start.config`, `atlas.delegation`. |
 | Folders | Register, forget, and two default-off grants (App control, Atlas delegation). A grant is turned on only after a local confirmation and is turned off locally first. |
@@ -26,14 +26,19 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 
 - The host trusts Core for identity and nothing else. Work starts only in a folder registered here with App control on. Atlas work also needs Atlas delegation.
 - Grants are this computer's and Core's together. The host reads Core's registrations at every connect and before every start and file call: a grant off at Core goes off here, a folder Core forgot is dropped, and a grant off here is turned off at Core. A grant goes on only here, after a local confirmation; Core's answer never turns one on.
-- The grants are checked again before every file view, when a prompt reaches Pi and when Pi starts. A session whose folder lost App control stops; a signed-out device stops every session.
+- Off and Forget count here at once, before anything is saved or Core is asked, and stay off when the save or Core fails: the folder then shows **Sync failed** with the reason, and the next sync tells Core again.
+- The grants are checked again when a prompt is admitted, when it reaches Pi, when Pi starts, and before every file answer (a slow read checks Core again first). A session whose folder lost App control stops; a signed-out device stops every session.
+- Only one host process uses a host folder at a time (`host.lock`, flock, like the companion's `lock.ts`). The app and `adastrion-host run` or a folder command refuse to write while the other holds it, and say so.
 - A folder is used only while its path is canonical and still names the same directory (device and inode at registration). A session also keeps its own folder's identity.
-- The host's own folder (sign-in, sessions, worktrees, runtime) is never listed, read or snapshotted, even when a registered folder contains it.
+- The host's own folder (sign-in, sessions, worktrees, runtime) is never listed, read or snapshotted, even when a registered folder contains it, and a folder inside it cannot be registered. A worktree session reads only its own worktree there. A worktree's folder keeps its exact name (spaces too) and must be a real folder inside the checkout before the first snapshot.
 - Pi talks only to a loopback gateway on 127.0.0.1. Every session gets its own random keys, one for model calls and one for host calls. The gateway forwards model calls to Core with the device token. Pi never sees the device token, and the host never holds a provider key.
-- On macOS the installation key and tokens are one Keychain item ("Adastrion Host"); `host.json` (0600, in `~/Library/Application Support/Adastrion Host`) holds the rest. On Linux all of it is in `host.json` (0600), as the companion keeps `credentials.json`. Access tokens last 15 minutes and rotate with the refresh token.
+- On macOS the installation key and tokens are one Keychain item ("Adastrion Host"), which also names its server and device; `host.json` (0600, in `~/Library/Application Support/Adastrion Host`) holds the rest. An item that names another sign-in than `host.json` is never used. A sign-in in progress has its own item and `host-pending.json`. On Linux all of it is in `host.json` (0600), as the companion keeps `credentials.json`. Access tokens last 15 minutes and rotate with the refresh token. Files are flushed, renamed into place, and the folder flushed too.
 - Device calls use an ephemeral session without cookies, credential store or cache, and never follow a redirect.
-- Core's prompts are saved (and flushed) before their receipt and again before Pi gets one. After a restart, a prompt Pi may have had is reported as given and is never given again; Core asks you to review it.
-- A stop is **confirmed** only when Pi acknowledged the abort and no process of the session is left. Every process Pi starts carries `ADASTRION_HOST_SESSION=<chat id>`, and a stop kills what still carries it. A process can drop that variable, so the cleanup is always reported `unconfirmed`, as the companion reports it without containment. Pi not answering within 30 seconds gives an unconfirmed stop.
+- Core's prompts are saved (and flushed) before their receipt and again before Pi gets one. After a restart, a prompt Pi may have had is reported as given and is never given again; Core asks you to review it. A prompt that ended without Pi (refused at delivery, stopped) keeps its reason, and the same prompt sent again ends the same way with a code Core does not retry.
+- A stop is **confirmed** only when Pi acknowledged the abort (or, still starting, was ended) and a complete look finds no process of that Pi left. Every Pi start gets its own marker, `ADASTRION_HOST_SESSION=<random id>`, inherited by everything it starts; a stop kills what still carries it, and on macOS only an exact environment entry counts. A look that cannot read every process of yours is unknown, never "none left". A process can drop that variable, so the cleanup is always reported `unconfirmed`, as the companion reports it without containment. Pi not answering within 30 seconds gives an unconfirmed stop.
+- A stop cancels a Pi start still waiting for Node or the extension. A prompt that arrives during a stop waits for it, and a new Pi starts only after the last one's processes were swept, so one run's cleanup never reaches the next.
+- Sign-out, Quit and the command's exit end every Pi and sweep its processes first (10 seconds at most) before the host lets go.
+- Session files carry a format number. One this version cannot read (newer, damaged, or from before sessions named their sign-in) is moved to `quarantine/` in the host folder and reported, never dropped and never given to the current sign-in.
 - Pi runs with your account's permissions. The Mac app is therefore **not sandboxed**. Pi and every tool it starts would inherit the sandbox, so git, compilers and your toolchains could not work in your folders. Folders still come from NSOpenPanel, and their security-scoped bookmarks are kept.
 
 ## Pi, Node and the extension
@@ -50,7 +55,9 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 - End to end: Core's private repo has `server/test/swift-host.integration.mjs`. It starts an isolated Core and a stub OpenAI-compatible model, signs this host in, and checks that a remote client can start Pi, stream, answer a question, get a file written, stop a slow run (confirmed) and read the diff. It also checks that:
   - a stop while Pi is frozen is reported unconfirmed;
   - a host killed and restarted does not give Pi a prompt again;
-  - App control turned off in the app refuses the next file view (on the host) and prompt (on Core).
+  - App control turned off in the app refuses the next file view (on the host) and prompt (on Core);
+  - a stop followed at once by a new prompt ends the stopped Pi, the next Pi survives, and each prompt reaches the model once at most;
+  - the host's exit (SIGTERM) leaves no Pi process behind.
 
 ## Not done yet
 
@@ -62,3 +69,9 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 - A moved folder keeps its old path. To fix it, forget the folder and add it again.
 - Search tools (rg, fd) are not bundled, so Pi uses what is on `PATH`.
 - Notarization and a signed release. Start at login uses `SMAppService.mainApp`.
+
+## Known limits
+
+- **Very large inventories.** The hello lists sessions in pages (at most 256 each), and Core takes at most 64 continuation pages. A host with more sessions than fit can loop on reconnects. There is no capacity warning or archive yet.
+- A grant turned off while the disk and Core both fail is off only for that process: after a restart, the saved state counts again until a sync gets through.
+- Processes that outlived a host crash are not swept at the next start, because their markers are not saved.

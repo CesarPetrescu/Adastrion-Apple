@@ -29,13 +29,15 @@ final class ThisMac {
 
     /// Only credentials the person at this Mac accepted do remote work.
     var accepted: Bool { state?.signedIn == true && state?.confirmedAt != nil }
-    var folders: [HostState.Folder] { state?.folders ?? [] }
+    /// The folders as they count on this Mac now: a grant turned off here shows off, with any sync failure.
+    var folders: [CodeHost.FolderStatus] { status.folders }
     var running: Int { status.sessions.filter { $0.running }.count }
 
     private init() {
+        // a sign-in nobody accepted here (the app quit at the question): revoke it rather than keep it
+        Task { await CoreLink.dropPending() }
         guard let state, state.signedIn, let link = try? CoreLink(state: state) else { return }
         if state.confirmedAt != nil { Task { await run(link) } }
-        // a sign-in nobody accepted here (the app quit at the question): revoke it rather than keep it
         else { Task { await link.signOut(); self.state = HostPaths.load() } }
     }
 
@@ -118,10 +120,13 @@ final class ThisMac {
         state = await host.link.state
     }
 
-    /// Call only after the person confirmed turning a grant on.
+    /// Call only after the person confirmed turning a grant on. An Off that did not reach the disk or Adastrion stays
+    /// off and shows "Sync failed" on its folder.
     func set(_ folder: HostState.Folder, app: Bool? = nil, atlas: Bool? = nil) async {
         guard let host else { return }
-        do { try await host.setGrants(folder.id, appControl: app, atlasDelegation: atlas) } catch { fail(error) }
+        do { try await host.setGrants(folder.id, appControl: app, atlasDelegation: atlas) }
+        catch let e as HostError where e.code == "sync_failed" {}
+        catch { fail(error) }
         state = await host.link.state
     }
 
@@ -135,11 +140,16 @@ final class ThisMac {
 
     func signOut() async {
         guard let host else { return }
-        host.stopAll()
-        host.stop()
+        await shutdown()
         await host.link.signOut()
-        self.host = nil
         state = HostPaths.load()
+    }
+
+    /// Every Pi ended and its tree swept, the channel closed (sign-out, Quit).
+    func shutdown() async {
+        guard let host else { return }
+        if !(await host.shutdown()) { error = "Some of Pi's processes may still be running." }
+        self.host = nil
         status = CodeHost.Status()
     }
 
@@ -155,6 +165,14 @@ final class ThisMac {
 @MainActor final class ThisMacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) { _ = ThisMac.shared }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// Quit waits (10 s at most) for Pi to end, so no run outlives the app.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await ThisMac.shared.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 private struct Pill: View {
@@ -255,11 +273,13 @@ struct ThisMacView: View {
     private var folders: some View {
         Section {
             if mac.folders.isEmpty { Text("No folders yet. Pi works only in folders you add here.").foregroundStyle(.secondary) }
-            ForEach(mac.folders) { f in
+            ForEach(mac.folders) { s in
+                let f = s.folder
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Label(f.name, systemImage: "folder").font(.headline)
                         Spacer()
+                        if s.syncError != nil { Pill(text: "Sync failed", color: .red) }
                         Button("Forget…") { forgetting = f }.buttonStyle(.borderless)
                     }
                     Text(f.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
@@ -269,6 +289,7 @@ struct ThisMacView: View {
                     Toggle("Atlas delegation", isOn: Binding(get: { f.atlasDelegation }, set: { on in
                         if on { consent = Consent(folder: f, atlas: true) } else { Task { await mac.set(f, atlas: false) } }
                     })).disabled(!f.appControl)
+                    if let e = s.syncError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 }.padding(.vertical, 4)
             }
             Button("Add folder…", systemImage: "folder.badge.plus") { Task { await mac.addFolder() } }
