@@ -46,10 +46,17 @@ public struct McpDraft: Equatable {
         clientId = c.text("clientId"); scope = c.text("scope"); allowLan = c.flag("allowLan")
     }
 
+    /// Core keeps saved credentials only for the very same address string. It compares bytes, so this does too: Swift's `==`
+    /// would also equate composed and decomposed forms of the same text, which Core treats as a new address.
+    public func sameAddress(_ editing: Record?) -> Bool {
+        guard let editing else { return false }
+        return editing.text("url").utf8.elementsEqual(url.trimmingCharacters(in:.whitespacesAndNewlines).utf8)
+    }
+
     /// What Core keeps when an edit leaves a field blank: saved credentials stay only at the same address, and a saved
     /// secret only under the same sign-in (a token for token sign-in, a client secret for OAuth).
     public func keeps(_ editing: Record?) -> (secret: Bool, headers: Bool) {
-        guard let editing, editing.text("url") == url.trimmingCharacters(in:.whitespacesAndNewlines) else { return (false,false) }
+        guard let editing, sameAddress(editing) else { return (false,false) }
         return (editing.flag("hasSecret") && editing.text("auth") == auth, editing.flag("hasHeaders"))
     }
 
@@ -64,7 +71,7 @@ public struct McpDraft: Equatable {
         guard ["http","sse"].contains(transport), ["oauth","token","none"].contains(auth) else { throw CoreError("Choose a transport and sign-in.") }
         let kept = keeps(editing), headers = headers.trimmingCharacters(in:.whitespacesAndNewlines)
         if auth == "token", token.isEmpty, !kept.secret { throw CoreError("Enter the bearer token.") }
-        if let editing, editing.text("url") != url {
+        if let editing, !sameAddress(editing) {
             if editing.flag("hasHeaders"), headers.isEmpty { throw CoreError("A new address does not keep the saved headers. Enter them again, or {} for none.") }
             if auth == "oauth", editing.text("auth") == "oauth", editing.flag("hasSecret"), clientSecret.isEmpty,
                !clientId.trimmingCharacters(in:.whitespaces).isEmpty {
