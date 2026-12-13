@@ -26,7 +26,10 @@ struct ConversationView: View {
     var body: some View {
         VStack(spacing:0) {
             if chat.isCode { codeBar }
-            if !workspace.connected { Text("Reconnecting…").font(.caption).foregroundStyle(.secondary) }
+            if let state = workspace.link.label(connected: workspace.connected) {
+                Label(state, systemImage: workspace.link.online ? "arrow.triangle.2.circlepath" : "wifi.slash")
+                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("connection-state")
+            }
             if !workspace.status.isEmpty { Text(workspace.status).font(.caption).padding(6) }
             transcript
             Divider()

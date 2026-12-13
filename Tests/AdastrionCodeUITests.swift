@@ -109,6 +109,85 @@ final class AdastrionCodeUITests: XCTestCase {
         #endif
     }
 
+    /// A stop and immediate relaunch must draw content, never an empty window.
+    @MainActor func testRelaunchShowsContent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for arguments in [["--test-workspace"], []] {
+            app.launchArguments = arguments
+            let content = arguments.isEmpty ? app.buttons["Explore offline demo"] : app.descendants(matching:.any)["open-chat-sample"].firstMatch
+            app.launch()
+            XCTAssertTrue(content.waitForExistence(timeout:20))
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(content.waitForExistence(timeout:10), "content after relaunch \(arguments)")
+            XCTAssertTrue(content.isHittable)
+        }
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = "After relaunch"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    /// A kept sign-in that cannot be opened offers Retry instead of a spinner or a blank screen.
+    @MainActor func testRestoreFailureOffersRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-restore-failure"]
+        app.launch()
+        let retry = app.buttons["Retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout:12))
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = "Restore needs retry"
+        image.lifetime = .keepAlways
+        add(image)
+        #if os(macOS)
+        retry.click()
+        #else
+        retry.tap()
+        #endif
+        XCTAssertTrue(retry.waitForExistence(timeout:8))
+        let other = app.buttons["Sign in again"]
+        #if os(macOS)
+        other.click()
+        #else
+        other.tap()
+        #endif
+        XCTAssertTrue(app.buttons["Explore offline demo"].waitForExistence(timeout:8))
+    }
+
+    #if os(iOS)
+    /// Recent chats come before projects; the projects section stays as the person left it.
+    @MainActor func testSidebarPutsChatsFirst() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace"]
+        app.launch()
+        let chat = app.descendants(matching:.any)["open-chat-sample"].firstMatch
+        let toggle = app.descendants(matching:.any)["toggle-projects"].firstMatch
+        let project = app.descendants(matching:.any)["filter-project-hiking"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout:20))
+        XCTAssertTrue(toggle.waitForExistence(timeout:5))
+        XCTAssertLessThan(chat.frame.minY, toggle.frame.minY)
+        let open = project.exists
+        toggle.tap()
+        let flipped = NSPredicate(format:"exists == %@", NSNumber(value:!open))
+        wait(for:[XCTNSPredicateExpectation(predicate:flipped, object:project)], timeout:5)
+        if !open {
+            let image = XCTAttachment(screenshot:app.screenshot())
+            image.name = "Sidebar with projects open"
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(chat.waitForExistence(timeout:20))
+        XCTAssertEqual(project.exists, !open, "projects section state is remembered")
+        toggle.tap()
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == %@", NSNumber(value:open)), object:project)], timeout:5)
+    }
+    #endif
+
     @MainActor
     func testRecoveryDoesNotSendUntilRequested() throws {
         let app = XCUIApplication()

@@ -32,6 +32,8 @@ struct ClientView: View {
     @State private var project: String?
     @State private var deviceFilter: String?
     @State private var logoutPrompt = false
+    @State private var projectsOpen = false
+    private var projectsKey: String { "sidebar.projects." + workspace.api.origin.url.absoluteString + "." + workspace.account.id }
 
     private var rows: [Record] {
         let term = workspace.query
@@ -71,6 +73,7 @@ struct ClientView: View {
                             Button("Account settings", systemImage: "gearshape") { sheet = .preferences }
                             Button("Refresh", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
                             Button("New project", systemImage: "folder.badge.plus") { sheet = .newProject }
+                            Button("Manage projects", systemImage: "person.2") { sheet = .projects }
                             Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { logoutPrompt = true }
                         } label: { Label("Account", systemImage:"person.crop.circle") }
                     }
@@ -94,11 +97,14 @@ struct ClientView: View {
             try? await Task.sleep(for:.seconds(8))
             if !Task.isCancelled { workspace.notice = nil }
         }
-        .task(id: phase) {
+        // A new network path (back online, Wi-Fi to cellular) reloads the index and restarts the socket,
+        // which reloads the open chat's history and run snapshot and retries an interrupted send.
+        .task { for await (usable, kinds) in pathUpdates() { workspace.link.update(satisfied: usable, interfaces: kinds) } }
+        .task(id: "\(phase)\(workspace.link.generation)") {
             if phase == .active { await workspace.refresh() }
             else if phase == .inactive { workspace.flushDrafts() }
         }
-        .task(id: [workspace.selected ?? "",workspace.watchedDevice ?? "",phase == .active ? "on" : "off"]) {
+        .task(id: [workspace.selected ?? "",workspace.watchedDevice ?? "",phase == .active ? "on" : "off","\(workspace.link.generation)"]) {
             if phase == .active { await workspace.follow(workspace.selected, watching: workspace.watchedDevice) }
         }
         .onChange(of:incoming,initial:true) { showLinkIfReady() }
@@ -186,57 +192,94 @@ struct ClientView: View {
     }
 
     #if os(iOS)
-    private func shortcut(_ label: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
+    private func shortcut(_ label: String, _ symbol: String, _ id: String, dot: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action:action) {
-            VStack(spacing:5) {
-                Image(systemName:symbol).font(.body.weight(.medium)).frame(height:22)
-                Text(label).font(.caption.weight(.medium))
+            VStack(spacing:4) {
+                Image(systemName:symbol).font(.body.weight(.medium)).frame(height:20)
+                    .overlay(alignment:.topTrailing) {
+                        if dot { Circle().fill(.green).frame(width:7,height:7).offset(x:5,y:-2) }
+                    }
+                Text(label).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
             }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
         }.accessibilityIdentifier(id)
     }
     #endif
 
+    private var filtered: Bool { project != nil || deviceFilter != nil || workspace.filter != "All" }
+    private var scope: String {
+        if let name = workspace.projects.first(where: { $0.id == project })?.text("name") { return name }
+        if let name = workspace.devices.first(where: { $0.id == deviceFilter })?.text("name") { return name }
+        return workspace.filter == "All" ? "Conversations" : workspace.filter
+    }
+    private func showAll() { project = nil; deviceFilter = nil; workspace.filter = "All"; workspace.query = "" }
+
+    /// iPhone: compact shortcuts, then recent conversations, then projects. Mac keeps projects above them.
     private var sidebar: some View {
         List(selection: $workspace.selected) {
-            Section {
-                Button {
-                    project = nil; deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
-                } label: { Label("All chats",systemImage:"bubble.left.and.bubble.right") }
-                #if os(iOS)
-                HStack(spacing:4) {
-                    shortcut("Team","person.2","open-team") { sheet = .team }
-                        .accessibilityLabel("Team and Inbox")
-                    shortcut("Tools","square.grid.2x2","open-tools") { sheet = .tools }
-                    shortcut("Files","folder","open-files") { sheet = .library }
-                        .accessibilityLabel("My files")
-                    if workspace.codeEnabled {
-                        shortcut("Code","chevron.left.forwardslash.chevron.right","open-code") {
-                            deviceFilter = nil; project = nil; workspace.filter = "Code"
-                        }
-                    }
-                }.buttonStyle(.borderless)
-                #else
-                Button("Team and Inbox",systemImage:"person.2") { sheet = .team }
-                    .accessibilityIdentifier("open-team")
-                Button("Tools",systemImage:"square.grid.2x2") { sheet = .tools }
-                    .accessibilityIdentifier("open-tools")
-                Button("My files",systemImage:"folder") { sheet = .library }
-                    .accessibilityIdentifier("open-files")
-                if workspace.codeEnabled {
-                    Button { deviceFilter = nil; project = nil; workspace.filter = "Code" } label: {
-                        Label("Code", systemImage:"chevron.left.forwardslash.chevron.right")
-                    }
+            shortcuts
+            #if os(iOS)
+            conversations
+            projectsSection
+            #else
+            projectsSection
+            conversations
+            #endif
+        }
+        .searchable(text:$workspace.query,prompt:"Search chats")
+        .refreshable { await workspace.refresh() }
+        .onAppear {
+            #if os(iOS)
+            let open = false
+            #else
+            let open = true
+            #endif
+            projectsOpen = UserDefaults.standard.object(forKey:projectsKey) as? Bool ?? open
+        }
+    }
+
+    @ViewBuilder private var shortcuts: some View {
+        let online = workspace.devices.filter { $0.flag("online") }.count
+        #if os(iOS)
+        HStack(spacing:2) {
+            shortcut("Team","person.2","open-team") { sheet = .team }
+                .accessibilityLabel("Team and Inbox")
+            shortcut("Tools","square.grid.2x2","open-tools") { sheet = .tools }
+            shortcut("Files","folder","open-files") { sheet = .library }
+                .accessibilityLabel("My files")
+            if workspace.codeEnabled {
+                shortcut("Code","chevron.left.forwardslash.chevron.right","open-code") {
+                    deviceFilter = nil; project = nil; workspace.filter = "Code"
                 }
-                #endif
-                if workspace.codeEnabled {
-                    Button { sheet = .computers } label: {
-                        Label("Computers", systemImage:"desktopcomputer")
-                        Spacer()
-                        Text("\(workspace.devices.filter { $0.flag("online") }.count) online").foregroundStyle(.secondary).font(.caption)
-                    }
+                shortcut("Computers","desktopcomputer","open-computers",dot:online > 0) { sheet = .computers }
+                    .accessibilityValue("\(online) online")
+            }
+        }.buttonStyle(.borderless)
+        #else
+        Section {
+            Button(action:showAll) { Label("All chats",systemImage:"bubble.left.and.bubble.right") }
+            Button("Team and Inbox",systemImage:"person.2") { sheet = .team }
+                .accessibilityIdentifier("open-team")
+            Button("Tools",systemImage:"square.grid.2x2") { sheet = .tools }
+                .accessibilityIdentifier("open-tools")
+            Button("My files",systemImage:"folder") { sheet = .library }
+                .accessibilityIdentifier("open-files")
+            if workspace.codeEnabled {
+                Button { deviceFilter = nil; project = nil; workspace.filter = "Code" } label: {
+                    Label("Code", systemImage:"chevron.left.forwardslash.chevron.right")
+                }
+                Button { sheet = .computers } label: {
+                    Label("Computers", systemImage:"desktopcomputer")
+                    Spacer()
+                    Text("\(online) online").foregroundStyle(.secondary).font(.caption)
                 }
             }
-            Section("Projects") {
+        }
+        #endif
+    }
+
+    private var projectsSection: some View {
+        Section {
+            if projectsOpen {
                 ForEach(workspace.projects) { group in
                     Button {
                         project = group.id
@@ -246,65 +289,97 @@ struct ClientView: View {
                         Spacer()
                         if project == group.id { Image(systemName:"checkmark") }
                     }
+                    .accessibilityIdentifier("filter-project-" + group.id)
                     .contextMenu {
                         Button("New chat here") { sheet = .create(group.id) }
                         Button("Project settings") { sheet = .manage(group) }
                     }
                 }
-                Button("New project",systemImage:"folder.badge.plus") { sheet = .newProject }
+                if workspace.projects.isEmpty { Text("No projects yet").foregroundStyle(.secondary) }
+            }
+        } header: {
+            HStack(spacing:14) {
+                Button {
+                    projectsOpen.toggle()
+                    UserDefaults.standard.set(projectsOpen, forKey:projectsKey)
+                } label: {
+                    HStack(spacing:6) {
+                        Image(systemName:projectsOpen ? "chevron.down" : "chevron.right").font(.caption.weight(.bold))
+                        Text("Projects")
+                        if !projectsOpen && !workspace.projects.isEmpty {
+                            Text("\(workspace.projects.count)").foregroundStyle(.secondary)
+                        }
+                    }.contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("toggle-projects")
+                .accessibilityValue(projectsOpen ? "Expanded" : "Collapsed")
+                Spacer()
                 Button("Manage projects",systemImage:"person.2") { sheet = .projects }
                     .accessibilityIdentifier("open-projects")
+                Button("New project",systemImage:"plus") { sheet = .newProject }
             }
-            Section {
-                Picker("Show",selection:$workspace.filter) {
-                    ForEach(["All","Running","Needs you","Unread","Failed","Code","Archived"],id:\.self) { Text($0).tag($0) }
-                }.pickerStyle(.menu)
-                if let id = deviceFilter, let device = workspace.devices.first(where: { $0.id == id }) {
-                    Button("Clear filter · \(device.text("name"))") { deviceFilter = nil }
-                }
-                if workspace.loading { ProgressView() }
-                else if rows.isEmpty { Text("No matching conversations").foregroundStyle(.secondary) }
-                ForEach(rows) { row in
-                    NavigationLink(value:row.id) {
-                        VStack(alignment:.leading,spacing:4) {
-                            HStack(spacing:6) {
-                                if row.flag("pinned") { Image(systemName:"pin.fill").font(.caption2) }
-                                if row.flag("unread") { Circle().fill(Color.indigo).frame(width:7,height:7).accessibilityLabel("Unread") }
-                                Text(row.title).fontWeight(.medium).lineLimit(2)
-                            }
-                            HStack(spacing:5) {
-                                Image(systemName: row.isCode ? "terminal" : row.text("mode") == "agent" ? "sparkles" : "bubble.left")
-                                if let draft = workspace.drafts[row.id], !draft.empty {
-                                    Text("Draft").foregroundStyle(.orange)
-                                }
-                                Text(row.isCode ? workspace.folder(row)?.text("name") ?? "Code" : row.text("model","Chat")).lineLimit(1)
-                                Spacer()
-                                if row.text("status") != "idle" { Text(row.text("status").replacingOccurrences(of:"needs_input",with:"Needs you")) }
-                            }.foregroundStyle(.secondary).font(.caption)
-                        }.padding(.vertical,4)
-                    }
-                    .accessibilityIdentifier("open-chat-" + row.id)
-                    .contextMenu {
-                        if !row.managed && workspace.canControl(row) {
-                            Button(row.flag("pinned") ? "Unpin" : "Pin") { Task { await workspace.modify(row, fields:["pinned":!row.flag("pinned")]) } }
-                            Button("Chat settings") { sheet = .modify(row) }
-                        }
-                        if row.isCode && !row.managed && workspace.codeEnabled {
-                            Button(row.archived ? "Unarchive" : "Archive") { Task { await workspace.toggleArchive(row) } }
-                        }
-                        if !row.isCode && !row.managed { Button("Delete",role:.destructive) { deletion = row } }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text(workspace.projects.first(where: { $0.id == project })?.text("name") ?? "Conversations")
-                    Spacer()
-                    if !workspace.connected { Text("Connecting…") }
-                }
-            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).textCase(nil)
         }
-        .searchable(text:$workspace.query,prompt:"Search chats")
-        .refreshable { await workspace.refresh() }
+    }
+
+    private var conversations: some View {
+        Section {
+            if workspace.loading { ProgressView() }
+            else if rows.isEmpty { Text("No matching conversations").foregroundStyle(.secondary) }
+            ForEach(rows) { row in
+                NavigationLink(value:row.id) {
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack(spacing:6) {
+                            if row.flag("pinned") { Image(systemName:"pin.fill").font(.caption2) }
+                            if row.flag("unread") { Circle().fill(Color.indigo).frame(width:7,height:7).accessibilityLabel("Unread") }
+                            Text(row.title).fontWeight(.medium).lineLimit(2)
+                        }
+                        HStack(spacing:5) {
+                            Image(systemName: row.isCode ? "terminal" : row.text("mode") == "agent" ? "sparkles" : "bubble.left")
+                            if let draft = workspace.drafts[row.id], !draft.empty {
+                                Text("Draft").foregroundStyle(.orange)
+                            }
+                            Text(row.isCode ? workspace.folder(row)?.text("name") ?? "Code" : row.text("model","Chat")).lineLimit(1)
+                            Spacer()
+                            if row.text("status") != "idle" { Text(row.text("status").replacingOccurrences(of:"needs_input",with:"Needs you")) }
+                        }.foregroundStyle(.secondary).font(.caption)
+                    }.padding(.vertical,4)
+                }
+                .accessibilityIdentifier("open-chat-" + row.id)
+                .contextMenu {
+                    if !row.managed && workspace.canControl(row) {
+                        Button(row.flag("pinned") ? "Unpin" : "Pin") { Task { await workspace.modify(row, fields:["pinned":!row.flag("pinned")]) } }
+                        Button("Chat settings") { sheet = .modify(row) }
+                    }
+                    if row.isCode && !row.managed && workspace.codeEnabled {
+                        Button(row.archived ? "Unarchive" : "Archive") { Task { await workspace.toggleArchive(row) } }
+                    }
+                    if !row.isCode && !row.managed { Button("Delete",role:.destructive) { deletion = row } }
+                }
+            }
+        } header: {
+            HStack(spacing:10) {
+                Text(scope).lineLimit(1)
+                if filtered {
+                    Button("Show all chats",systemImage:"xmark.circle.fill",action:showAll)
+                        .accessibilityIdentifier("clear-filter")
+                }
+                Spacer()
+                if let state = workspace.link.label(connected: workspace.connected) {
+                    Text(state).font(.caption).foregroundStyle(.secondary)
+                }
+                Menu {
+                    Picker("Show",selection:$workspace.filter) {
+                        ForEach(["All","Running","Needs you","Unread","Failed","Code","Archived"],id:\.self) { Text($0).tag($0) }
+                    }
+                } label: {
+                    Label("Show: " + workspace.filter, systemImage: workspace.filter == "All"
+                          ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityIdentifier("chat-filter")
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).textCase(nil)
+        }
     }
 }
 

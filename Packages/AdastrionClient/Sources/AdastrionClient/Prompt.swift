@@ -93,7 +93,7 @@ public struct PromptDraft {
 
 /// A session-scoped text snapshot. An attachment draft is excluded as a whole,
 /// since retrying the same request without its files would change the message.
-public struct DraftSnapshot: Codable {
+public struct DraftSnapshot: Codable, Sendable {
     private struct Saved: Codable {
         let text: String
         let key: String
