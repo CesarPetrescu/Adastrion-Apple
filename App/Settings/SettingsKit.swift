@@ -14,16 +14,16 @@ final class Activity {
     var problem: String?
     var done: String?
 
-    func run(_ message: String? = nil, _ work: () async throws -> Void) async {
+    /// `keeping`: a reload after a write. It never hides what the write said; its own failure shows only when the write had none.
+    func run(_ message: String? = nil, keeping: Bool = false, _ work: () async throws -> Void) async {
         busy = true
-        problem = nil
-        done = nil
+        if !keeping { problem = nil; done = nil }
         defer { busy = false }
         do {
             try await work()
             if let message { done = message }
         } catch {
-            problem = error.localizedDescription
+            if !keeping || problem == nil { problem = error.localizedDescription }
         }
     }
 }

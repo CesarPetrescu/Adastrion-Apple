@@ -70,6 +70,30 @@ final class ToolsTests: XCTestCase {
         XCTAssertEqual(McpAction.status(saved),"Connected · 1 tool")
     }
 
+    func testMcpEditKeepsCredentialsOnlyAtTheSameAddress() throws {
+        let saved = Record(["id":id,"name":"Tracker","url":"https://mcp.example.invalid/mcp","auth":"token","hasSecret":true,"hasHeaders":true])
+        var edit = McpDraft(saved)
+        XCTAssertTrue(edit.keeps(saved) == (true,true))
+        XCTAssertNil(try edit.change(editing:saved).body?["headers"])
+        edit.url = "https://other.example.invalid/mcp"
+        XCTAssertTrue(edit.keeps(saved) == (false,false))
+        XCTAssertThrowsError(try edit.change(editing:saved))
+        edit.token = "new"
+        XCTAssertThrowsError(try edit.change(editing:saved))
+        edit.headers = "{}"
+        XCTAssertEqual((try edit.change(editing:saved).body?["headers"] as? [String:Any])?.count,0)
+        var oauth = McpDraft(saved.merging(["auth":"oauth","clientId":"app"]))
+        var switched = McpDraft(saved)
+        switched.auth = "oauth"
+        XCTAssertFalse(switched.keeps(saved).secret)
+        oauth.headers = "{}"
+        oauth.url = "https://other.example.invalid/mcp"
+        let moved = saved.merging(["auth":"oauth"])
+        XCTAssertThrowsError(try oauth.change(editing:moved))
+        oauth.clientId = ""
+        XCTAssertNoThrow(try oauth.change(editing:moved))
+    }
+
     func testOAuthCallbackIsFinishedBySignedInSession() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [OAuthServer.self]
@@ -122,6 +146,10 @@ final class ToolsTests: XCTestCase {
         XCTAssertEqual(try ApiKeyAction.secret(from:reply).secret,secret)
         XCTAssertThrowsError(try ApiKeyAction.secret(from:reply.merging(["secret":"adk_other"])))
         XCTAssertThrowsError(try ApiKeyAction.secret(from:reply.merging(["secret":"adk_ZZZZ1234" + String(repeating:"x",count:32)])))
+        XCTAssertTrue(ApiKeyAction.uncertain(URLError(.networkConnectionLost)))
+        XCTAssertTrue(ApiKeyAction.uncertain(CoreError("Bad gateway",status:502)))
+        XCTAssertTrue(ApiKeyAction.uncertain(CoreError("The new key could not be verified.")))
+        XCTAssertFalse(ApiKeyAction.uncertain(CoreError("Stale",status:409)))
     }
 
     func testMemories() throws {
@@ -171,6 +199,13 @@ final class ToolsTests: XCTestCase {
         XCTAssertEqual(try AccessAction.pause(true,revision:5).change().path,"/api/access/pause")
         XCTAssertThrowsError(try AccessAction.retention(14,revision:1).change())
         XCTAssertEqual(AccessAction.option(of:Record(["permission":"chat_post","setting":"allow","expiresAt":"2026-12-13T10:00:00Z"])),"allowToday")
+        // a timed computer-work Allow made permanent: Core asks nothing, so neither the picker nor the request does
+        let timed = Record(["permission":"code_work","setting":"allow","expiresAt":"2026-12-13T10:00:00Z","revision":3])
+        XCTAssertFalse(AccessAction.needsConfirmation(timed,option:"allowAlways"))
+        XCTAssertNil(try AccessAction.rule(timed,option:"allowAlways",confirmed:false).change().body?["confirmed"])
+        XCTAssertTrue(AccessAction.needsConfirmation(line,option:"allowHour"))
+        XCTAssertFalse(AccessAction.needsConfirmation(line,option:"deny"))
+        XCTAssertFalse(AccessAction.needsConfirmation(Record(["permission":"chat_post","setting":"ask"]),option:"allowAlways"))
     }
 
     func testAdminActions() throws {
@@ -184,7 +219,16 @@ final class ToolsTests: XCTestCase {
         XCTAssertEqual(try AdminAction.signOut(user).change().path,"/api/admin/users/\(id)/sign-out")
         XCTAssertThrowsError(try AdminAction.sandboxLimit(51).change())
         XCTAssertEqual(try AdminAction.atlasReach("pilot",revision:3).change().body?["expectedRevision"] as? Int,3)
-        XCTAssertThrowsError(try AdminAction.codeReplies(field:"other",value:2,revision:1).change())
+        let both = try AdminAction.codeReplies(perAccount:3,server:40,revision:7).change()
+        XCTAssertEqual(both.method,"PATCH")
+        XCTAssertEqual(both.body?["expectedRevision"] as? Int,7)
+        XCTAssertEqual(both.body?["repliesPerAccount"] as? Int,3)
+        XCTAssertEqual(both.body?["repliesServer"] as? Int,40)
+        let one = try AdminAction.codeReplies(perAccount:3,server:nil,revision:7).change()
+        XCTAssertEqual(one.body?.count,2)
+        XCTAssertNil(one.body?["repliesServer"])
+        XCTAssertThrowsError(try AdminAction.codeReplies(perAccount:nil,server:nil,revision:7).change())
+        XCTAssertThrowsError(try AdminAction.codeReplies(perAccount:101,server:nil,revision:7).change())
         XCTAssertEqual(try AdminAction.verified(userID:id,on:true).change().method,"PATCH")
         XCTAssertThrowsError(try AdminAction.apiPolicy(enabled:nil,maxKeys:nil,revision:1).change())
         XCTAssertEqual(try AdminAction.lookup(" AD-123 ").change().body?["reference"] as? String,"AD-123")

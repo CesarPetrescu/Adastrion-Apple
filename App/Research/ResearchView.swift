@@ -184,8 +184,10 @@ struct ResearchPublish: View {
     @Environment(\.dismiss) private var dismiss
     @State private var activity = Activity()
     @State private var folder = "outputs"
+    /// The folder's rows, each with its full path in the run: set together with `folder`, only from the latest answer.
     @State private var entries: [Record] = []
     @State private var chosen: [String] = []
+    @State private var request = 0
 
     var body: some View {
         Form {
@@ -207,11 +209,11 @@ struct ResearchPublish: View {
         .formStyle(.grouped)
         .disabled(activity.busy)
         .navigationTitle("Publish files")
-        .task { await load() }
+        .task { await load(folder) }
     }
 
     @ViewBuilder private func entryRow(_ entry: Record) -> some View {
-        let path = folder.isEmpty ? entry.text("name") : folder + "/" + entry.text("name")
+        let path = entry.text("path")
         if entry.text("type") == "dir" {
             Button { open(path) } label: { Label(entry.text("name"), systemImage: "folder") }
         } else if entry.text("type") == "file" {
@@ -227,13 +229,18 @@ struct ResearchPublish: View {
     }
 
     private func open(_ path: String) {
-        folder = path
-        Task { await load() }
+        Task { await load(path) }
     }
 
-    private func load() async {
+    /// A failed or overtaken listing changes nothing: the rows on screen stay those of the folder named above them.
+    private func load(_ path: String) async {
+        request += 1
+        let mine = request
         await activity.run {
-            entries = try await workspace.api.call("/api/research/" + run.id + "/files", query: ["path": folder]).records("entries")
+            let rows = try await workspace.api.call("/api/research/" + run.id + "/files", query: ["path": path]).records("entries")
+            guard mine == request else { return }
+            folder = path
+            entries = rows.map { $0.merging(["path": path.isEmpty ? $0.text("name") : path + "/" + $0.text("name")]) }
         }
     }
 
