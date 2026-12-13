@@ -13,7 +13,7 @@ struct BoardView: View {
     @State private var room = ""
     @State private var asker = ""
     @State private var open: Record?
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
 
     var body: some View {
         List {
@@ -143,7 +143,7 @@ struct WorkItemView: View {
     let changed: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var answer = ""
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     @State private var events: [Record] = []
     private var can: Record { item.object("can") }
     private var mine: Bool { item.text("requesterId") == workspace.account.id }

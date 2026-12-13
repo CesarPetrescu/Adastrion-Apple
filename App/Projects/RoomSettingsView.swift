@@ -17,7 +17,7 @@ struct RoomSettingsView: View {
     @State private var topic = ""
     @State private var confirm = ""
     @State private var deleting = false
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     private var can: Record { room.object("can") }
     private var thread: Bool { room.text("kind") == "thread" }
 

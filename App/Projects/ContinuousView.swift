@@ -8,7 +8,7 @@ struct ContinuousView: View {
     let project: Record
     @State private var list = Record()
     @State private var creating = false
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
 
     var body: some View {
         List {
@@ -66,7 +66,7 @@ private struct NewRunForm: View {
     @State private var title = ""
     @State private var model = ""
     @State private var minutes = 60
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
 
     var body: some View {
         Form {
@@ -110,7 +110,7 @@ struct ContinuousRunView: View {
     let changed: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var detail = Record()
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     @State private var confirm: String?
     private let labels = ["start":"Start","pause":"Pause","resume":"Resume","retry":"Retry","stop":"Stop","delete":"Delete"]
 

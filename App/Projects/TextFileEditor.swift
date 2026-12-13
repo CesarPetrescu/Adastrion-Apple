@@ -10,7 +10,7 @@ struct TextFileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var document: TextDocument?
     @State private var text = ""
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     @State private var conflict = false
     @State private var leaving = false
     private var dirty: Bool { document.map { $0.text != text } ?? false }

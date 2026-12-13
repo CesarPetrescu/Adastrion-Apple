@@ -38,7 +38,7 @@ struct WebFallbackButton: View {
 }
 
 /// One busy flag and one error line per screen.
-@MainActor @Observable final class Activity {
+@MainActor @Observable final class ScreenActivity {
     var busy = false
     var problem: String?
     func run(_ work: @escaping @MainActor () async throws -> Void) {

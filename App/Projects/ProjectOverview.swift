@@ -16,7 +16,7 @@ struct CoordinatorView: View {
     @Environment(\.closeSheet) private var close
     @State private var harness = "pi"
     @State private var tools: Record?
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     private var chat: Record? {
         workspace.chats.first { $0.text("projectId") == project.id && $0.coordinator }
     }
@@ -73,7 +73,7 @@ struct ProjectOverview: View {
     @State private var exportName = ""
     @State private var removing: Record?
     @State private var deleting = false
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     private var owner: Bool { project.text("role") == "owner" && project.text("ownerId") == workspace.account.id }
     private var root: String { "/api/projects/" + project.id }
 

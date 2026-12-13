@@ -16,7 +16,7 @@ struct LibraryFileView: View {
     @State private var importing = false
     @State private var exporting = false
     @State private var export: ExportedFile?
-    @State private var activity = Activity()
+    @State private var activity = ScreenActivity()
     @State private var copied = false
     private var selected: Record { versions.first { $0.id == version } ?? Record() }
     private var current: Record { selected.id.isEmpty ? entry : LibraryLocation.entry(entry,at:selected) }
