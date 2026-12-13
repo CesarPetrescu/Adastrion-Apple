@@ -18,6 +18,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         public var online = false
         public var sessions: [SessionStatus] = []
         public var lastError: String?
+        public init() {}
     }
 
     /// Capabilities this host declares: Core sends only what they cover.

@@ -30,7 +30,7 @@ final class ThisMac {
     /// Only credentials the person at this Mac accepted do remote work.
     var accepted: Bool { state?.signedIn == true && state?.confirmedAt != nil }
     var folders: [HostState.Folder] { state?.folders ?? [] }
-    var running: Int { status.sessions.filter(\.running).count }
+    var running: Int { status.sessions.filter { $0.running }.count }
 
     private init() {
         guard let state, state.signedIn, let link = try? CoreLink(state: state) else { return }
@@ -313,7 +313,8 @@ struct ThisMacMenu: View {
 struct ThisMacMenuIcon: View {
     private let mac = ThisMac.shared
     var body: some View {
-        Image(systemName: !mac.accepted ? "laptopcomputer" : mac.running > 0 ? "laptopcomputer.and.arrow.down" : mac.status.online ? "laptopcomputer" : "laptopcomputer.slash")
+        Image(systemName: !mac.accepted || mac.status.online ? (mac.running > 0 ? "chevron.left.forwardslash.chevron.right" : "laptopcomputer")
+                                                             : "laptopcomputer.trianglebadge.exclamationmark")
     }
 }
 #endif
