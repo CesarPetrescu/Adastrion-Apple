@@ -32,6 +32,9 @@ struct ClientView: View {
     @State private var project: String?
     @State private var deviceFilter: String?
     @State private var logoutPrompt = false
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     private var rows: [Record] {
         let term = workspace.query
@@ -235,6 +238,9 @@ struct ClientView: View {
                         Text("\(workspace.devices.filter { $0.flag("online") }.count) online").foregroundStyle(.secondary).font(.caption)
                     }
                 }
+                #if os(macOS)
+                Button { openWindow(id: "this-mac") } label: { Label("This Mac", systemImage: "laptopcomputer") }
+                #endif
             }
             Section("Projects") {
                 ForEach(workspace.projects) { group in

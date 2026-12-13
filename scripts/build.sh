@@ -30,9 +30,10 @@ case "$1" in
         lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
         codesign --verify --deep --strict "$app"
         codesign -d --entitlements - --xml "$app" > build/entitlements.plist
-        for entitlement in network.client files.user-selected.read-write; do
-            test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.$entitlement" build/entitlements.plist)" = true
-        done
+        # The Mac app hosts Code work (Pi, git and the person's tools in folders they add): it runs outside the App Sandbox.
+        if /usr/libexec/PlistBuddy -c "Print :com.apple.security.app-sandbox" build/entitlements.plist 2>/dev/null | grep -qx true; then
+            echo 'The Mac app must not be sandboxed.' >&2; exit 1
+        fi
         ditto -c -k --keepParent "$app" build/packages/AdastrionCode-mac-universal.zip
         ;;
     *) echo 'Usage: bash scripts/build.sh iphone|mac' >&2; exit 2 ;;

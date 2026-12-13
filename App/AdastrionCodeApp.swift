@@ -4,6 +4,9 @@ import AdastrionClient
 
 @main
 struct AdastrionCodeApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(ThisMacAppDelegate.self) private var thisMac
+    #endif
     var body: some Scene {
         #if os(macOS)
         Window("Adastrion Code", id: "main") {
@@ -13,6 +16,9 @@ struct AdastrionCodeApp: App {
         .commands {
             SidebarCommands()
         }
+        Window("This Mac", id: "this-mac") { ThisMacView().tint(.indigo).frame(minWidth: 520, minHeight: 480) }
+            .defaultSize(width: 620, height: 640)
+        MenuBarExtra { ThisMacMenu() } label: { ThisMacMenuIcon() }
         #else
         WindowGroup { AccountView().tint(.indigo) }
         #endif
