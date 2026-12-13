@@ -96,8 +96,14 @@ private struct NewRunForm: View {
 
     private func create(start: Bool) {
         activity.run {
-            _ = try await ContinuousAction.create(task:task,title:title,model:model,minutes:minutes,start:start)
-                .change(project:project.id).send(using:workspace.api)
+            do {
+                _ = try await ContinuousAction.create(task:task,title:title,model:model,minutes:minutes,start:start)
+                    .change(project:project.id).send(using:workspace.api)
+            } catch let error as CoreError where error.status == 403 {
+                // "not allowed to start" or a lost role: the guarded list read tells them apart and clears cached runs
+                await created()
+                throw error
+            }
             await created()
             dismiss()
         }
