@@ -241,6 +241,8 @@ final class HardeningTests: XCTestCase {
         }
         do { try await host.setGrants(f.id, appControl: false); XCTFail("a failed save was not reported") }
         catch { XCTAssertEqual((error as? HostError)?.code, "sync_failed") }
+        let unsaved = await host.flush()
+        XCTAssertNotNil(unsaved) // what Quit shows before the app goes
         XCTAssertEqual(seen.all.first?["offHere"] as? Bool, true) // off before Core was asked
         XCTAssertTrue(Stub.calls.contains { $0.0 == "PATCH" && $0.2["appControl"] as? Bool == false }) // and Core told anyway
         let now = host.status.folders.first
@@ -256,6 +258,119 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(host.status.folders.map { $0.folder.atlasDelegation }, [false])
         XCTAssertTrue(host.status.folders.first?.syncError?.contains("Not forgotten") == true)
         _ = sent
+    }
+
+    /// host.json as saved (the secrets aside, which macOS keeps in the Keychain).
+    func saved() -> HostState? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return (try? Data(contentsOf: home.appendingPathComponent("host.json"))).flatMap { try? decoder.decode(HostState.self, from: $0) }
+    }
+
+    /// New 1: an Off is saved at once, never behind a folder change still waiting on Core, and flush (what Quit awaits)
+    /// waits for that save.
+    func testOffIsSavedBeforeCoreAnswers() async throws {
+        let f = folder(try dir("project")), other = try dir("other")
+        let (host, _) = try await makeHost([f], persist: true)
+        Stub.reset { method, path, body in
+            if method == "POST" { Thread.sleep(forTimeInterval: 1.5); return (200, ["workspace": ["id": "w-other", "name": "other"]]) }
+            return self.workspaces([["id": f.id, "appControl": true, "atlasDelegation": true]])(method, path, body)
+        }
+        let add = Task { try await host.addFolder(URL(fileURLWithPath: other)) }
+        await until("the registration at Core") { Stub.calls.contains { $0.0 == "POST" } }
+        let off = Task { try await host.setGrants(f.id, appControl: false) }
+        await until("the Off on disk") { self.saved()?.denied?[f.id]?.app != nil }
+        let flushed = await host.flush()
+        XCTAssertNil(flushed)
+        XCTAssertFalse(Stub.calls.contains { $0.0 == "PATCH" }) // saved before Core was even asked
+        XCTAssertEqual(host.status.folders.first { $0.id == f.id }?.folder.appControl, false)
+        _ = try await add.value
+        try await off.value
+        XCTAssertNotNil(saved()?.denied?[f.id]?.app)
+    }
+
+    /// New 2 and New 9: a Forget made while an earlier enable waits for Core counts at once and is not undone by that
+    /// enable's answer; until Core removes the folder it stays off, and every sync asks Core again.
+    func testOlderEnableNeverUndoesForget() async throws {
+        var f = folder(try dir("project"))
+        f.atlasDelegation = false
+        let deletes = Sent()
+        Stub.reset { method, path, body in
+            if method == "PATCH" { Thread.sleep(forTimeInterval: 1); return (200, ["workspace": ["id": f.id, "appControl": true, "atlasDelegation": true]]) }
+            if method == "DELETE" { deletes.add([:]); return deletes.all.count == 1 ? (503, ["error": "unavailable"]) : (200, [:]) }
+            if method == "GET" { return (200, ["workspaces": deletes.all.count < 2 ? [["id": f.id, "appControl": true, "atlasDelegation": true]] : []]) }
+            return (404, ["error": "not_found"])
+        }
+        let (host, _) = try await makeHost([f])
+        XCTAssertNil(host.queue.sync { host.allowed(f.id) })
+        let enable = Task { try await host.setGrants(f.id, atlasDelegation: true) }
+        await until("the enable at Core") { Stub.calls.contains { $0.0 == "PATCH" } }
+        let forget = Task { try await host.forget(f.id) }
+        await until("the Forget counting") { host.queue.sync { host.allowed(f.id) } != nil }
+        try await enable.value
+        XCTAssertEqual(host.queue.sync { host.allowed(f.id) }?.code, "registration_disabled")
+        XCTAssertEqual(host.status.folders.first?.folder.atlasDelegation, false)
+        do { try await forget.value; XCTFail("a failed DELETE was not reported") } catch { XCTAssertEqual((error as? HostError)?.code, "sync_failed") }
+        let pending = await host.link.state.denied?[f.id]?.forget
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(host.status.folders.first?.folder.appControl, false)
+        XCTAssertTrue(host.status.folders.first?.syncError?.contains("Not forgotten") == true)
+        // the next sync removes it again, and only then is it gone here
+        try await host.sync()
+        XCTAssertEqual(deletes.all.count, 2)
+        XCTAssertEqual(host.status.folders.count, 0)
+        let left = await host.link.state.denied?[f.id]
+        XCTAssertNil(left)
+    }
+
+    /// New 5: a grant Core turned on counts here only once it is saved.
+    func testEnableCountsOnlyOnceSaved() async throws {
+        var f = folder(try dir("project"))
+        f.appControl = false
+        let (host, _) = try await makeHost([f], persist: true)
+        Stub.reset(workspaces([["id": f.id, "appControl": true, "atlasDelegation": true]]))
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("host.json/blocked"), withIntermediateDirectories: true)
+        do { try await host.setGrants(f.id, appControl: true); XCTFail("a failed save was not reported") } catch {}
+        XCTAssertTrue(Stub.calls.contains { $0.0 == "PATCH" && $0.2["appControl"] as? Bool == true })
+        let kept = await host.link.state.folders.first?.appControl
+        XCTAssertEqual(kept, false)
+        XCTAssertEqual(host.status.folders.first?.folder.appControl, false)
+        XCTAssertEqual(host.queue.sync { host.allowed(f.id) }?.code, "registration_disabled")
+    }
+
+    /// New 3: a look that cannot read every process still kills what it found and never counts as empty; a session
+    /// whose last tree was left so carries that through an idle Stop and shutdown instead of reporting them clean.
+    func testIncompleteSweepIsCarriedOver() async throws {
+        let marker = id()
+        let sleeper = { (env: [String: String]) throws -> Process in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            p.arguments = ["30"]
+            p.environment = env
+            try p.run()
+            return p
+        }
+        let marked = try sleeper([Sweep.variable: marker]), hidden = try sleeper([:])
+        defer { hidden.terminate() }
+        await until("the marked process") { !Sweep.marked(marker).pids.isEmpty }
+        let unreadable = hidden.processIdentifier
+        Sweep.inspect = { pid, buffer in pid == unreadable ? .unreadable : Sweep.environment(pid, &buffer) }
+        defer { Sweep.inspect = { Sweep.environment($0, &$1) } }
+        let look = Sweep.marked(marker)
+        XCTAssertFalse(look.complete)
+        XCTAssertEqual(look.pids, [marked.processIdentifier]) // found, although the look is incomplete
+        let f = folder(try dir("project")), chat = id()
+        try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1"))
+        let (host, sent) = try await makeHost([f])
+        host.queue.sync { host.sessions[chat]!.unresolved = marker }
+        host.queue.sync { host.handle(["type": "stop", "chatId": chat, "generation": 0, "requestKey": "k1"]) }
+        await until("the stop's answer") { sent.first { $0["type"] as? String == "stop.ack" } != nil }
+        XCTAssertEqual(sent.first { $0["type"] as? String == "stop.ack" }?["confirmed"] as? Bool, false)
+        marked.waitUntilExit()
+        XCTAssertEqual(marked.terminationReason, .uncaughtSignal) // the match it found was killed
+        XCTAssertEqual(host.queue.sync { host.sessions[chat]!.unresolved }, marker)
+        let clean = await host.shutdown()
+        XCTAssertFalse(clean)
     }
 
     /// H7: one process per host folder; a second one refuses to write and says why.
@@ -337,9 +452,9 @@ final class HardeningTests: XCTestCase {
         p.arguments = ["30"]
         p.environment = [Sweep.variable: marker]
         try p.run()
-        await until("the marked process") { Sweep.marked(marker)?.isEmpty == false }
+        await until("the marked process") { !Sweep.marked(marker).pids.isEmpty }
         // markers match whole: another engine's that starts the same is not this one's
-        XCTAssertEqual(Sweep.marked(String(marker.dropLast())), [])
+        XCTAssertEqual(Sweep.marked(String(marker.dropLast())).pids, [])
         let r = Sweep.sweep(marker)
         XCTAssertTrue(r.empty)
         XCTAssertEqual(r.killed, 1)

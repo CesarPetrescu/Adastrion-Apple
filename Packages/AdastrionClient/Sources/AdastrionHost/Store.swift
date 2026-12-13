@@ -19,6 +19,18 @@ public struct HostState: Codable, Equatable {
     /// Set once the person at this computer accepted remote work for `account` (the companion's local confirmation).
     public var confirmedAt: Date?
     public var folders: [Folder] = []
+    /// Grants turned off and folders being forgotten here, by folder id: they count over `folders` and over Core until a
+    /// newer enable here (or the folder's removal) clears them. Saved at once, apart from Core's requests; nil in the
+    /// files of earlier builds.
+    public var denied: [String: Denial]?
+
+    /// The revision of the folder change that turned each off here (nil: not off here). Only a newer enable clears a
+    /// grant's; only the folder's removal (or adding it again, newer) clears a Forget's.
+    public struct Denial: Codable, Equatable {
+        public var app: Int?, atlas: Int?, forget: Int?
+        public init() {}
+        public var isEmpty: Bool { app == nil && atlas == nil && forget == nil }
+    }
 
     public struct Account: Codable, Equatable { public var id = "", email = "", name = "" }
     public struct Folder: Codable, Equatable, Identifiable {
@@ -123,6 +135,9 @@ public enum HostPaths {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         try write(try encoder.encode(state), to: file)
     }
+
+    /// This process's hold on the host folder (see HomeLock): host_busy, with why, while another process has it.
+    public static func lock() throws { try HomeLock.acquire() }
 
     /// The sign-in in progress is gone (accepted, declined or revoked).
     static func clearPending() throws {

@@ -47,7 +47,9 @@ public actor CoreLink {
     }
 
     /// A sign-in left half done (the app or the command quit at the question): signed out on Core, forgotten here.
-    public static func dropPending() async {
+    /// Only by the process that holds the host folder (host_busy otherwise): another one may be at that question now.
+    public static func dropPending() async throws {
+        try HostPaths.lock()
         if let p = HostPaths.loadPending(), p.signedIn, let link = try? CoreLink(state: p) { await link.signOut() }
         try? HostPaths.clearPending()
     }
@@ -63,9 +65,18 @@ public actor CoreLink {
         return c
     }
 
+    /// `change` at once, then saved: what must count even when the save fails (an Off, new tokens).
     public func update(_ change: (inout HostState) -> Void) throws {
         change(&state)
         if persist { try HostPaths.save(state, pending: pending) }
+    }
+
+    /// `change` kept only once saved: a grant that goes up never counts unsaved.
+    public func commit(_ change: (inout HostState) -> Void) throws {
+        var next = state
+        change(&next)
+        if persist { try HostPaths.save(next, pending: pending) }
+        state = next
     }
 
     func url(_ path: String, socket: Bool = false) -> URL {
@@ -121,6 +132,8 @@ public actor CoreLink {
 
     /// Starts a sign-in with a fresh installation key and this computer's identity.
     public func authorize(version: String) async throws -> Grant {
+        // never a device Core makes for a process that could not keep it (another one holds the host folder)
+        if persist { try HostPaths.lock() }
         state = HostState(server: state.server, key: InstallationKey())
         pending = true
         let host = ProcessInfo.processInfo.hostName
@@ -146,13 +159,22 @@ public actor CoreLink {
                 let path = "/api/code/device/token"
                 let r = try await call("POST", path, body: ["grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": grant.deviceCode],
                                        headers: try signed("POST", path, bind: grant.deviceCode))
-                try take(r)
                 let device = r["device"] as? [String: Any] ?? [:], account = r["account"] as? [String: Any] ?? [:]
-                try update {
-                    $0.deviceId = device["id"] as? String ?? ""
-                    $0.deviceName = device["name"] as? String ?? ""
-                    $0.account = .init(id: account["id"] as? String ?? "", email: account["email"] as? String ?? "", name: account["name"] as? String ?? "")
-                    $0.confirmedAt = nil
+                do {
+                    try take(r)
+                    try update {
+                        $0.deviceId = device["id"] as? String ?? ""
+                        $0.deviceName = device["name"] as? String ?? ""
+                        $0.account = .init(id: account["id"] as? String ?? "", email: account["email"] as? String ?? "", name: account["name"] as? String ?? "")
+                        $0.confirmedAt = nil
+                    }
+                } catch {
+                    // not staged here: the device Core just made is revoked rather than left behind
+                    if let refresh = r["refresh_token"] as? String, let headers = try? signed("POST", "/api/code/device/revoke", bind: refresh) {
+                        _ = try? await call("POST", "/api/code/device/revoke", body: ["refresh_token": refresh], headers: headers)
+                    }
+                    state = HostState(server: state.server)
+                    throw error
                 }
                 return state.account
             } catch let e as HostError where e.code == "authorization_pending" {
@@ -188,12 +210,16 @@ public actor CoreLink {
         pending = false
     }
 
-    /// Signs this device out on Core (signed with what it holds at rest) and forgets it here.
-    public func signOut() async {
-        if !state.refreshToken.isEmpty, let headers = try? signed("POST", "/api/code/device/revoke", bind: state.refreshToken) {
-            _ = try? await call("POST", "/api/code/device/revoke", body: ["refresh_token": state.refreshToken], headers: headers)
+    /// Signs this device out on Core (signed with what it holds at rest) and forgets it here: whether Core took the
+    /// revoke, and why forgetting it here failed (then it is still signed in on the next start).
+    @discardableResult
+    public func signOut() async -> (revoked: Bool, local: Error?) {
+        var revoked = state.refreshToken.isEmpty
+        if !revoked, let headers = try? signed("POST", "/api/code/device/revoke", bind: state.refreshToken) {
+            revoked = (try? await call("POST", "/api/code/device/revoke", body: ["refresh_token": state.refreshToken], headers: headers)) != nil
         }
-        try? update { $0 = HostState(server: $0.server) }
+        do { try update { $0 = HostState(server: $0.server) } } catch { return (revoked, error) }
+        return (revoked, nil)
     }
 
     // MARK: tokens

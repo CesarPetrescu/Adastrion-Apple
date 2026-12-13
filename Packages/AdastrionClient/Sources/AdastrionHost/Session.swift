@@ -74,7 +74,14 @@ final class Session {
     /// An exited engine's tree is being swept: nothing launches before, and these wait for its result.
     private var cleaning = false
     private var afterExit: [(Bool, Int) -> Void] = []
+    /// The marker of the last ended engine whose tree no complete look found empty: looked at again by an idle stop
+    /// and by shutdown rather than assumed gone.
+    var unresolved: String?
+    /// Core's cursor has been taken once by this run of the host (its numbering starts over at a restart).
+    private var resumed = false
     private var stdin: FileHandle?
+    /// Pi's stdin, written in order off the host's queue: a Pi that stopped reading never holds up the host.
+    private let writer = DispatchQueue(label: "adastrion.host.pi-stdin")
     private var buffer = Data()
     private var stderrTail = Data()
     private var rpcNext = 0
@@ -133,6 +140,14 @@ final class Session {
 
     /// Core follows this session from `cursor` (session.resume) and holds `replica` of its history.
     func resume(cursor c: (g: Int, s: Int), replica: Replica) {
+        // this run numbered from 0 again: what it journaled goes after what Core already has, never under it
+        if !resumed {
+            resumed = true
+            if c.s > 0 {
+                journal = journal.map { $0.g == c.g ? ($0.g, $0.s + c.s, $0.event) : $0 }
+                seq[c.g] = (seq[c.g] ?? 0) + c.s
+            }
+        }
         cursor = c
         meta.replica = replica
         replicating = false
@@ -248,12 +263,15 @@ final class Session {
         prompts.append((id, payload, atlas))
         receipt(id, given: false)
         deliver()
+        host.changed() // busy now: Stop has work to do
     }
 
     /// Ends `id` without Pi: recorded and journaled as failed (`stopped` for a stop's).
     private func fail(_ id: String, code: String, message: String) {
         record(id) { $0.outcome = code == "stopped" ? "stopped" : "failed"; $0.code = code }
-        note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": code, "message": String(message.prefix(2000))])
+        // admitted already: never one of the codes Core sends a prompt again for
+        note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": Self.retryable.contains(code) ? "prompt_refused" : code,
+              "message": String(message.prefix(2000))])
     }
 
     private func failQueued(code: String, message: String) {
@@ -319,6 +337,8 @@ final class Session {
             do {
                 let runtime = try await host.runtime()
                 let ext = try await host.extensionPath()
+                // the grants as Core has them after the wait for Node, Pi or the extension, not as they were before it
+                try await host.sync()
                 host.queue.async { [self] in
                     // stopped, closed, revoked, forgotten or replaced while Node, Pi or the extension came: nothing starts
                     guard token == launchToken else { return }
@@ -469,7 +489,7 @@ final class Session {
     private func end(_ p: Process) {
         p.terminate()
         let pid = p.processIdentifier
-        host.queue.asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(pid, SIGKILL) } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(pid, SIGKILL) } }
     }
 
     private func exited(_ p: Process, generation g: Int, marker mark: String) {
@@ -487,6 +507,7 @@ final class Session {
         let reason = p.terminationReason == .exit ? "exit" : "signal", code = Int(p.terminationStatus)
         // its own tree only (its marker), and no new engine before that is done
         sweep(mark, keep: nil) { [self] empty, killed in
+            if !empty { unresolved = mark } // an earlier unresolved one stays until a look clears it
             note(["type": "engine_exited", "reason": reason, "code": code, "cleanup": "unconfirmed", "empty": empty], at: g)
             cleaning = false
             let waiters = afterExit
@@ -520,7 +541,9 @@ final class Session {
     private func write(_ rpc: Frame) {
         guard let stdin, var data = try? JSONSerialization.data(withJSONObject: rpc) else { return }
         data.append(0x0a)
-        try? stdin.write(contentsOf: data)
+        let line = data
+        // a Pi that ends closes the pipe and a stalled write fails (SIGPIPE is ignored)
+        writer.async { try? stdin.write(contentsOf: line) }
     }
 
     private func read(_ data: Data) {
@@ -668,6 +691,13 @@ final class Session {
                 launchToken += 1
                 starting = false
                 if cleaning { return afterExit.append { finish(false, true, $0, $1) } }
+                // the last engine's tree was not confirmed empty: looked at again, not assumed
+                if let mark = unresolved {
+                    return sweep(mark, keep: nil) { [self] empty, killed in
+                        if empty, unresolved == mark { unresolved = nil }
+                        finish(false, true, empty, killed)
+                    }
+                }
                 return finish(false, true, true, 0)
             }
             let pid = p.processIdentifier, mark = marker
@@ -705,11 +735,14 @@ final class Session {
     }
 
     /// Ends this session's Pi for good (sign-out, Quit, the command's exit): queued prompts fail, nothing launches any
-    /// more, and `done` runs once Pi exited and its tree was swept.
-    func shutdown(_ done: @escaping () -> Void) {
+    /// more, and `done` runs once Pi exited and its tree was swept: whether a complete look found that tree (and any
+    /// earlier one left unresolved) empty.
+    func shutdown(_ done: @escaping (Bool) -> Void) {
         failQueued(code: "stopped", message: "This computer stopped hosting Code work.")
         close()
-        if process != nil || cleaning { afterExit.append { _, _ in done() } } else { done() }
+        if process != nil || cleaning { afterExit.append { empty, _ in done(empty) } }
+        else if let mark = unresolved { sweep(mark, keep: nil) { empty, _ in done(empty) } }
+        else { done(true) }
     }
 
     static func secret() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64URL }
