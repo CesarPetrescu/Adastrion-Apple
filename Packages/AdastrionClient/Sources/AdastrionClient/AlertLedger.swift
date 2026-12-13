@@ -17,38 +17,57 @@ public struct AlertLedger: Codable, Equatable {
     public var user: String { owner.account }
     private var chats: Set<String>?
     private var inbox: Set<String>?
-    /// Chats whose question alerted from the chat list before the Inbox listed it. The question that the
-    /// Inbox lists next for such a chat is that same question, so it doesn't alert twice.
-    private var asked = Set<String>()
+    /// Chats whose question alerted from the chat list alone, with when that list was read. The question
+    /// (by its request key) that the Inbox lists later for such a chat is that one if it was opened by then;
+    /// one opened later is another question and alerts.
+    private var asked: [String: Date] = [:]
     public init(owner: SignIn) { self.owner = owner }
+
+    /// The server's own rule for pushes: your top-level chats, not workers or task sessions.
+    private func classify(_ chat: Record) -> (notice: ChatNotice, key: String)? {
+        guard !chat.id.isEmpty, chat.text("parentChatId").isEmpty, !chat.managed, !chat.archived,
+              [user, ""].contains(chat.text("creatorId")) else { return nil }
+        switch chat.text("status") {
+        case "needs_input": return (.waiting, chat.id + ":needs_input")
+        case "error": return (.failed, chat.id + ":error")
+        case "idle" where chat.flag("unread"): return (.complete, chat.id + ":" + chat.text("lastMessageAt", chat.text("updatedAt")))
+        default: return nil
+        }
+    }
 
     /// `inbox` nil: the Inbox could not be read, so its record stays as it was. `silenced`: coworkers the
     /// owner muted or archived; their items are recorded but never alert, as Core's own notices skip them.
-    public mutating func review(chats list: [Record], inbox items: [Record]?, silenced: Set<String> = []) -> [LocalAlert] {
+    /// Nil: the coworker list could not be read, so a coworker's own chat waits for a check that knows.
+    /// `at`: when the chat list was requested.
+    public mutating func review(chats list: [Record], inbox items: [Record]?, silenced: Set<String>? = [], at now: Date = Date()) -> [LocalAlert] {
         var alerts: [LocalAlert] = []
         var keys = Set<String>()
-        let questions = Set((items ?? []).filter { $0.text("kind") == "question" }.map { $0.text("chatId") })
+        let known = inbox ?? []
+        let listed = Dictionary(grouping: (items ?? []).filter { $0.text("kind") == "question" }) { $0.text("chatId") }
         var waiting = Set<String>()
-        // The server's own rule for pushes: your top-level chats, not workers or task sessions.
-        for chat in list where !chat.id.isEmpty && chat.text("parentChatId").isEmpty && !chat.managed && !chat.archived
-            && [user, ""].contains(chat.text("creatorId")) {
-            let notice: ChatNotice, key: String
-            switch chat.text("status") {
-            case "needs_input": (notice, key) = (.waiting, chat.id + ":needs_input")
-            case "error": (notice, key) = (.failed, chat.id + ":error")
-            case "idle" where chat.flag("unread"): (notice, key) = (.complete, chat.id + ":" + chat.text("lastMessageAt", chat.text("updatedAt")))
-            default: continue
+        for chat in list {
+            guard let (notice, key) = classify(chat) else { continue }
+            if notice == .waiting { waiting.insert(chat.id) }
+            let profile = chat.text("agentProfileId")
+            if silenced == nil && !profile.isEmpty {
+                if chats?.contains(key) == true { keys.insert(key) }
+                continue
             }
             keys.insert(key)
-            if notice == .waiting { waiting.insert(chat.id) }
             guard chats?.contains(key) == false else { continue }
-            if notice == .waiting && !questions.contains(chat.id) { asked.insert(chat.id) }
-            if !silenced.contains(chat.text("agentProfileId")) {
+            if notice == .waiting {
+                let questions = (listed[chat.id] ?? []).map { $0.text("key") }
+                // Already alerted from the Inbox: the question it listed then, or the one it still lists.
+                if items == nil, known.contains(where: { $0.hasPrefix("question:" + chat.id + ":") }) { continue }
+                if !questions.isEmpty, questions.allSatisfy(known.contains) { continue }
+                if questions.isEmpty { asked[chat.id] = now }
+            }
+            if silenced?.contains(profile) != true {
                 alerts.append(LocalAlert(id: "chat-" + chat.id, title: chat.title, body: notice.rawValue, chat: chat.id))
             }
         }
         chats = keys
-        asked.formIntersection(waiting)
+        asked = asked.filter { waiting.contains($0.key) }
         guard let items else { return alerts }
         let alerted = Set(alerts.compactMap(\.chat))
         var seen = Set<String>()
@@ -56,8 +75,11 @@ public struct AlertLedger: Codable, Equatable {
             let key = item.text("key")
             seen.insert(key)
             let chat = item.text("chatId")
-            if item.text("kind") == "question", asked.remove(chat) != nil { continue }
-            guard inbox?.contains(key) == false, !alerted.contains(chat), !silenced.contains(item.text("profileId")) else { continue }
+            if item.text("kind") == "question", let when = asked[chat], let opened = ISOTime.date(item.text("createdAt")), opened <= when {
+                asked[chat] = nil
+                continue
+            }
+            guard inbox?.contains(key) == false, !alerted.contains(chat), silenced?.contains(item.text("profileId")) != true else { continue }
             alerts.append(LocalAlert(id: chat.isEmpty ? "inbox-" + key : "chat-" + chat,
                                      title: item.text("kind").replacingOccurrences(of: "_", with: " ").capitalized,
                                      body: item.object("request").text("title", item.text("reason", "Open the Inbox to review it.")),
@@ -65,5 +87,17 @@ public struct AlertLedger: Codable, Equatable {
         }
         inbox = seen
         return alerts
+    }
+
+    /// What the app showed as it left the screen counts as seen. It only adds: a list that hadn't loaded yet,
+    /// or missed chats, forgets nothing, so nothing seen before alerts again.
+    public mutating func saw(chats list: [Record], at now: Date = Date()) {
+        guard var known = chats else { return }
+        for chat in list {
+            guard let (notice, key) = classify(chat), !known.contains(key) else { continue }
+            known.insert(key)
+            if notice == .waiting { asked[chat.id] = now }
+        }
+        chats = known
     }
 }

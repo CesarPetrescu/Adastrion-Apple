@@ -69,6 +69,35 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(decoded.owner,owner)
     }
 
+    /// Pending shares go only to their own account. Nobody's (opened before sign-in, or from build 7) wait for the
+    /// owner to assign them; an expired sign-in's stay with the same account.
+    func testDropsGoOnlyToTheirAccount() throws {
+        let me = SignIn(origin:"https://chat.example",account:"me",client:"new")
+        let before = SignIn(origin:"https://chat.example",account:"me",client:"old")
+        XCTAssertEqual(SharedDrop(owner:me).claim(by:me),.mine)
+        XCTAssertEqual(SharedDrop(owner:before).claim(by:me),.mine)
+        XCTAssertEqual(SharedDrop().claim(by:me),.ask)
+        XCTAssertEqual(SharedDrop(owner:SignIn(origin:"https://chat.example",account:"you",client:"new")).claim(by:me),.gone)
+        XCTAssertEqual(SharedDrop(owner:SignIn(origin:"https://other.example",account:"me",client:"new")).claim(by:me),.gone)
+        let legacy = Data(#"{"id":"\#(UUID().uuidString)","created":0,"text":"Trail","files":[],"chat":"c1"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(SharedDrop.self,from:legacy).claim(by:me),.ask,"a build 7 manifest")
+        XCTAssertTrue(me.sameAccount("https://chat.example me"),"build 7's saved owner")
+        XCTAssertTrue(me.sameAccount(before.key))
+        XCTAssertFalse(me.sameAccount("https://chat.example mesa"))
+        XCTAssertFalse(me.sameAccount(SignIn(origin:"https://chat.example",account:"meet",client:"x").key))
+        XCTAssertEqual(SignIn(key:before.key),before,"a file opened while the saved sign-in restores is its account's")
+        XCTAssertNil(SignIn(key:"https://chat.example me"))
+        let box = ShareBox(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at:box.root) }
+        var drop = SharedDrop(text:"Trail",owner:before)
+        try box.add(Data("1.5 km".utf8),named:"Route.txt",to:&drop)
+        try box.finish(drop)
+        try box.save(targets:[],owner:before)
+        box.removeTargets()
+        XCTAssertNil(box.targets,"an expired session's share sheet takes nothing")
+        XCTAssertEqual(box.pending(),[drop],"and keeps what was shared")
+    }
+
     func testOnlyTheInboxCopyIsDeleted() {
         let documents = URL(fileURLWithPath:"/var/mobile/Containers/Data/Application/X/Documents")
         XCTAssertTrue(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/Report.pdf"),documents:documents))
@@ -103,19 +132,57 @@ final class AlertLedgerTests: XCTestCase {
         XCTAssertEqual(decoded,ledger)
     }
 
-    /// A question seen first in the chat list (the Inbox failed or lagged) is the same question when the Inbox lists it.
+    private func question(_ id: String, opened: TimeInterval) -> Record {
+        Record(["key":"question:c1:" + id,"kind":"question","chatId":"c1","request":["title":"Q " + id],
+                "createdAt":ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:opened))])
+    }
+    private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970:seconds) }
+
+    /// One question, one alert, matched by its request key: whether the chat list or the Inbox saw it first.
     func testAQuestionAlertsOnceAcrossPartialReads() {
         var ledger = AlertLedger(owner:owner)
-        _ = ledger.review(chats:[chat],inbox:[])
         let waiting = chat.merging(["status":"needs_input"])
-        let first = Record(["key":"question:c1:r1","kind":"question","chatId":"c1","request":["title":"Which trail?"]])
-        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil).map(\.body),[ChatNotice.waiting.rawValue])
-        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[first]),[],"the Inbox now lists the question that already alerted")
-        let second = Record(["key":"question:c1:r2","kind":"question","chatId":"c1","request":["title":"Which day?"]])
-        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[second]).map(\.body),["Which day?"],"a later question alerts")
-        XCTAssertEqual(ledger.review(chats:[chat],inbox:[]),[])
-        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[]).count,1,"the Inbox lags behind the chat list")
-        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[Record(["key":"question:c1:r3","kind":"question","chatId":"c1"])]),[])
+        _ = ledger.review(chats:[chat],inbox:[],at:at(0))
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil,at:at(60)).count,1,"the Inbox is down: the chat list alerts")
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r1",opened:30)],at:at(120)),[],"the question that already alerted")
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r2",opened:150)],at:at(180)).map(\.body),["Q r2"],"a later question alerts")
+        // Answered elsewhere and asked again before the next check, while the Inbox was down for the first.
+        _ = ledger.review(chats:[chat],inbox:[],at:at(200))
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil,at:at(300)).count,1)
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r4",opened:350)],at:at(400)).map(\.body),["Q r4"])
+        // The Inbox listed the question before the chat list caught up.
+        _ = ledger.review(chats:[chat],inbox:[],at:at(500))
+        XCTAssertEqual(ledger.review(chats:[chat],inbox:[question("r5",opened:510)],at:at(520)).map(\.body),["Q r5"])
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:[question("r5",opened:510)],at:at(600)),[])
+        XCTAssertEqual(ledger.review(chats:[chat],inbox:[question("r6",opened:610)],at:at(620)).count,1)
+        XCTAssertEqual(ledger.review(chats:[waiting],inbox:nil,at:at(700)),[],"and when the Inbox is down at that check")
+    }
+
+    /// Leaving the screen records what the app showed and forgets nothing, however little had loaded.
+    func testALeavingSnapshotOnlyAdds() {
+        var ledger = AlertLedger(owner:owner)
+        let done = chat.merging(["status":"idle","unread":true,"lastMessageAt":"2026-12-13T10:00:00Z"])
+        _ = ledger.review(chats:[done],inbox:[])
+        ledger.saw(chats:[])
+        XCTAssertEqual(ledger.review(chats:[done],inbox:[]),[],"an empty snapshot replays nothing")
+        let failed = chat.merging(["id":"c2","status":"error"])
+        ledger.saw(chats:[done,failed])
+        XCTAssertEqual(ledger.review(chats:[done,failed],inbox:[]),[],"what the app showed counts as seen")
+    }
+
+    /// Without the coworker list, a coworker's own chat waits for a check that knows its mutes.
+    func testUnknownMutesHoldCoworkerChats() {
+        let home = chat.merging(["id":"c2","status":"error","agentProfileId":"p1"])
+        var muted = AlertLedger(owner:owner)
+        _ = muted.review(chats:[],inbox:[])
+        XCTAssertEqual(muted.review(chats:[home],inbox:nil,silenced:nil),[])
+        XCTAssertEqual(muted.review(chats:[home],inbox:[],silenced:["p1"]),[])
+        XCTAssertEqual(muted.review(chats:[home],inbox:nil,silenced:nil),[],"what was known stays known")
+        XCTAssertEqual(muted.review(chats:[home],inbox:[],silenced:[]),[])
+        var unmuted = AlertLedger(owner:owner)
+        _ = unmuted.review(chats:[],inbox:[])
+        XCTAssertEqual(unmuted.review(chats:[home],inbox:nil,silenced:nil),[])
+        XCTAssertEqual(unmuted.review(chats:[home],inbox:[],silenced:[]).count,1)
     }
 
     /// Muted or archived coworkers alert nothing, as Core's own notices skip them.

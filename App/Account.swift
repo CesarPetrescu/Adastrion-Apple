@@ -114,7 +114,7 @@ final class Account {
         } catch {
             if (error as? CoreError)?.status == 401 {
                 Vault.clear()
-                Handoff.signOut()
+                Handoff.signOut(expired: true)
                 message = error.localizedDescription
             } else { stalled = error.localizedDescription }
         }
@@ -167,7 +167,7 @@ final class Account {
         receipt = ""
         old.detachDrafts()
         workspace = nil
-        Handoff.signOut()
+        Handoff.signOut(expired: expired)
         Vault.clear()
         if expired {
             old.close()
