@@ -56,7 +56,7 @@ do {
         for f in try link().state.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
     case ("folder", "add"):
         guard args.count == 3 else { fail(usage) }
-        let host = try await Host(link: try link(), version: AdastrionHostInfo.version)
+        let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
         let f = try await host.addFolder(URL(fileURLWithPath: args[2]))
         print("Registered \(f.path) as \(f.id). App control and Atlas are off.")
     case ("folder", "grant"):
@@ -68,18 +68,18 @@ do {
             let what = args[3] == "app" ? AdastrionHostInfo.appControlConsent : AdastrionHostInfo.atlasConsent
             guard ask("\(what)\nFolder: \(folder.path)\nType yes to turn it on: ") == "yes" else { fail("Unchanged.") }
         }
-        let host = try await Host(link: link, version: AdastrionHostInfo.version)
+        let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
         try await host.setGrants(folder.id, appControl: args[3] == "app" ? on : nil, atlasDelegation: args[3] == "atlas" ? on : nil)
         print("\(args[3] == "app" ? "App control" : "Atlas delegation") is \(args[4]) for \(folder.path).")
     case ("folder", "forget"):
         guard args.count == 3 else { fail(usage) }
-        let host = try await Host(link: try link(), version: AdastrionHostInfo.version)
+        let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
         try await host.forget(args[2])
         print("Forgotten.")
     case ("run", _):
         let link = try link()
         guard await link.state.confirmedAt != nil else { fail("This sign-in was not accepted on this computer. Run login again.") }
-        let host = try await Host(link: link, version: AdastrionHostInfo.version)
+        let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
         var last = ""
         host.onChange = { s in
             let line = "\(s.connection) · \(s.sessions.count) session(s), \(s.sessions.filter(\.running).count) running\(s.lastError.map { " · \($0)" } ?? "")"

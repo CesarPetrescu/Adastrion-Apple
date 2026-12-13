@@ -7,13 +7,20 @@ import XCTest
 final class FrameTests: XCTestCase {
     let chat = "0f4b6a6e-0000-4000-8000-000000000002"
 
+    /// Node signs deterministically; CryptoKit on Apple platforms randomizes Ed25519 signatures, so the check is that
+    /// Node's signature verifies for the message this host builds, and that this host's own signature verifies.
     func testSignatureMatchesCore() throws {
         let key = try InstallationKey(raw: Data(repeating: 7, count: 32))
         XCTAssertEqual(key.publicKey, "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw")
         let h = try key.headers(method: "get", path: "/api/code/connect", bind: "adc_at_test",
                                 now: Date(timeIntervalSince1970: 1765600000), nonce: "AAAAAAAAAAAAAAAAAAAAAA")
         XCTAssertEqual(h["x-adastrion-timestamp"], "1765600000")
-        XCTAssertEqual(h["x-adastrion-signature"], "kmApzh36LoJ_XOCXGv5amTCCokbCp8grszNvPpSBBnyEvLrwHypT84dNr9Yozb3Y1oNXRDATQY0UKw1ikbD5Cg")
+        let message = Data("adastrion-code-sig-v1\nGET\n/api/code/connect\n1765600000\nAAAAAAAAAAAAAAAAAAAAAA\n\(sha256Hex(Data("adc_at_test".utf8)))".utf8)
+        let unURL = { (s: String) in Data(base64Encoded: s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "==")! }
+        XCTAssertTrue(key.verify(unURL("kmApzh36LoJ_XOCXGv5amTCCokbCp8grszNvPpSBBnyEvLrwHypT84dNr9Yozb3Y1oNXRDATQY0UKw1ikbD5Cg"), message: message), "Node's signature")
+        let mine = try XCTUnwrap(h["x-adastrion-signature"])
+        XCTAssertEqual(mine.count, 86)
+        XCTAssertTrue(key.verify(unURL(mine), message: message), "this host's signature")
         XCTAssertEqual(InstallationKey().publicKey.count, 43)
     }
 

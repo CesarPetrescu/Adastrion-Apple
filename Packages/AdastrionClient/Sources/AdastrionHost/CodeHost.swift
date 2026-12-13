@@ -8,7 +8,7 @@ import FoundationNetworking
 /// This computer as an Adastrion Code host: it keeps the device channel open, starts Pi sessions in registered folders
 /// when Core asks (only where the person turned App control on here), relays their events, answers Core's file calls
 /// and lets Pi reach Core through a loopback gateway. All state lives on `queue`.
-public final class Host {
+public final class CodeHost { // not "Host": Foundation has one on macOS
     public struct SessionStatus: Identifiable, Equatable {
         public let id: String, folder: String, running: Bool, ready: Bool, questions: Int, generation: Int
         public let controller: String?, lastError: String?

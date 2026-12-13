@@ -79,7 +79,7 @@ enum Git {
     }
 }
 
-extension Host {
+extension CodeHost {
     static let maxRead = 2 * 1024 * 1024
 
     /// Core's file calls for a session: answered with `file`/`diff` chunks, then rpc.res. Paths stay inside the

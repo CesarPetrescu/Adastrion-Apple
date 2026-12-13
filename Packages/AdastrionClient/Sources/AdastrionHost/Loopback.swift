@@ -25,6 +25,9 @@ final class Loopback {
         #endif
         guard fd >= 0 else { throw HostError("loopback", "Could not open a local socket.") }
         var addr = sockaddr_in()
+        #if !canImport(Glibc)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
         addr.sin_port = 0

@@ -26,9 +26,9 @@ final class HostTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("src"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createSymbolicLink(atPath: dir.appendingPathComponent("out").path, withDestinationPath: "/etc")
-        XCTAssertEqual(try Host.inside(dir.path, "src").relative, "src")
+        XCTAssertEqual(try CodeHost.inside(dir.path, "src").relative, "src")
         for bad in ["/etc/passwd", "../x", "src/../../x", "out/passwd"] {
-            XCTAssertThrowsError(try Host.inside(dir.path, bad)) { XCTAssertEqual(($0 as? HostError)?.code, "forbidden_path") }
+            XCTAssertThrowsError(try CodeHost.inside(dir.path, bad)) { XCTAssertEqual(($0 as? HostError)?.code, "forbidden_path") }
         }
     }
 
@@ -41,10 +41,10 @@ final class HostTests: XCTestCase {
         let start = try XCTUnwrap(Git.snapshot(dir.path))
         try "one\nthree\n".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "new\n".write(to: dir.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
-        let (_, body, _) = try Host.answer("files/changes", cwd: dir.path, start: start, startedAt: Date(), held: false, params: [:])
+        let (_, body, _) = try CodeHost.answer("files/changes", cwd: dir.path, start: start, startedAt: Date(), held: false, params: [:])
         let changes = try XCTUnwrap((try JSONSerialization.jsonObject(with: body) as? Frame)?["changes"] as? Frame)
         XCTAssertEqual((changes["files"] as? [Frame])?.map { "\($0["path"]!) \($0["change"]!)" }, ["a.txt modified", "b.txt added"])
-        let (kind, diffBody, _) = try Host.answer("files/diff", cwd: dir.path, start: start, startedAt: Date(), held: false, params: ["path": "a.txt"])
+        let (kind, diffBody, _) = try CodeHost.answer("files/diff", cwd: dir.path, start: start, startedAt: Date(), held: false, params: ["path": "a.txt"])
         XCTAssertEqual(kind, "diff")
         let diff = try XCTUnwrap(try JSONSerialization.jsonObject(with: diffBody) as? Frame)
         XCTAssertEqual(diff["baseline"] as? String, "start")

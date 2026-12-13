@@ -19,7 +19,7 @@ final class Session {
     }
     struct Replica: Codable, Equatable { var generation = 0, offset = 0, sha256 = sha256Hex(Data()) }
 
-    unowned let host: Host
+    unowned let host: CodeHost
     var meta: Meta
     let dir: URL
     var chatId: String { meta.chatId }
@@ -49,7 +49,7 @@ final class Session {
     var controller: Frame?
     var lastError: String?
 
-    init(host: Host, meta: Meta) throws {
+    init(host: CodeHost, meta: Meta) throws {
         self.host = host
         self.meta = meta
         dir = try HostPaths.directory(HostPaths.home.appendingPathComponent("sessions/\(meta.chatId)"))
