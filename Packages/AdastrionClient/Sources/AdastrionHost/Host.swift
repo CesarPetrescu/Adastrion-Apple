@@ -309,7 +309,7 @@ public final class Host {
         }
         let params = req.body.isEmpty ? Frame() : (try? JSONSerialization.jsonObject(with: req.body)) as? Frame
         guard let params else { return reply.json(400, ["error": "invalid_input", "message": "The body must be a JSON object."]) }
-        let id = Session.secret().prefix(24).description
+        let id = "h" + Session.secret().prefix(24) // Core ids start with a letter or digit; base64url may not
         queue.async { [self] in
             guard channel.state == .online else { return reply.json(503, ["error": "core_unavailable", "message": "Adastrion is unreachable."]) }
             calls[id] = { res in

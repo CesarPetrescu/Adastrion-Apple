@@ -66,7 +66,8 @@ public enum HostPaths {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         let tmp = home.appendingPathComponent("host.json.tmp")
-        FileManager.default.createFile(atPath: tmp.path, contents: try encoder.encode(state), attributes: [.posixPermissions: 0o600])
-        _ = try FileManager.default.replaceItemAt(stateFile, withItemAt: tmp)
+        guard FileManager.default.createFile(atPath: tmp.path, contents: try encoder.encode(state), attributes: [.posixPermissions: 0o600]),
+              rename(tmp.path, stateFile.path) == 0 // atomic, and unlike replaceItemAt fine on Linux when host.json is new
+        else { throw HostError("state_unwritable", "Could not save \(stateFile.path).") }
     }
 }

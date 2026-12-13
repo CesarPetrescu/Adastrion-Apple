@@ -3,6 +3,7 @@
 import AdastrionHost
 import Foundation
 
+setvbuf(stdout, nil, _IOLBF, 0)
 let usage = """
 Usage: adastrion-host login <https://server> | status | logout
        adastrion-host folder add <path> | grant <id> app|atlas on|off | forget <id> | list

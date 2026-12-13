@@ -89,11 +89,13 @@ public actor CoreLink {
 
     // MARK: sign-in
 
+    /// The platform Core files this device under; ADASTRION_HOST_KIND overrides it (a Linux test run posing as a Mac).
     public static var environmentKind: String {
+        if let kind = ProcessInfo.processInfo.environment["ADASTRION_HOST_KIND"], ["macos", "linux"].contains(kind) { return kind }
         #if os(macOS)
-        "macos"
+        return "macos"
         #else
-        "linux"
+        return "linux"
         #endif
     }
 
