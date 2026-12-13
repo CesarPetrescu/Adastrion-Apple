@@ -631,11 +631,12 @@ final class Session {
 
     /// Stops the run: prompts not yet given to Pi fail as stopped; a prompt Pi has not answered is waited for (Pi
     /// ignores an abort before it answers); then Pi's queue is cleared, its questions cancelled and its run aborted, and
-    /// whatever of the engine's tree is left besides Pi is killed. A Pi still starting is ended with its tree, and a
-    /// launch still to come is cancelled. Confirmed only when Pi acknowledged the abort (or was ended) and a complete
-    /// look found no process of its tree; the cleanup is always unconfirmed (a process can drop the marker). Prompts
-    /// that arrive meanwhile wait for the stop. Concurrent stops share one; one of Core's for another generation is
-    /// refused.
+    /// whatever of the engine's tree is left besides Pi is killed. With no run (Pi still starting, or none) a launch
+    /// still to come is cancelled, and a Pi still starting is kept for the next prompt, as the companion keeps it (ending
+    /// it would fail a prompt Core sent it meanwhile). Confirmed only when Pi acknowledged the abort (or there was no
+    /// run) and a complete look found no process of the engine's tree; the cleanup is always unconfirmed (a process can
+    /// drop the marker). Prompts that arrive meanwhile wait for the stop. Concurrent stops share one; one of Core's for
+    /// another generation is refused.
     func stop(_ f: Frame, by: String = "core") {
         let key = f["requestKey"] as? String ?? "stop:\(UUID().uuidString.lowercased())"
         if f["type"] != nil, f["generation"] as? Int != generation {
@@ -646,8 +647,8 @@ final class Session {
         stops.append((f, key, by))
         guard stops.count == 1 else { return }
         let g = generation
-        let finish = { [self] (abortAcked: Bool, ended: Bool, empty: Bool, killed: Int) in
-            let confirmed = (abortAcked || ended) && empty
+        let finish = { [self] (abortAcked: Bool, noRun: Bool, empty: Bool, killed: Int) in
+            let confirmed = (abortAcked || noRun) && empty
             for s in stops {
                 note(["type": "stop_result", "by": s.by, "requestKey": s.key, "generation": g, "confirmed": confirmed, "cleanup": "unconfirmed",
                       "abortAcked": abortAcked, "killed": killed])
@@ -662,12 +663,9 @@ final class Session {
         }
         let halt = { [self] in
             guard ready, let p = process else {
+                // Pi still starting (its prompts already failed as stopped) has no run: what it started is killed
+                if let p = process { let mark = marker; return sweep(mark, keep: p.processIdentifier) { finish(false, true, $0, $1) } }
                 launchToken += 1
-                if let p = process {
-                    // Pi is still starting: no run to abort, so it ends with its tree
-                    afterExit.append { finish(false, true, $0, $1) }
-                    return end(p)
-                }
                 starting = false
                 if cleaning { return afterExit.append { finish(false, true, $0, $1) } }
                 return finish(false, true, true, 0)
