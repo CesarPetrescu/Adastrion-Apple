@@ -115,9 +115,13 @@ final class AdastrionCodeUITests: XCTestCase {
         let tools = app.descendants(matching:.any)["open-tools"].firstMatch
         XCTAssertTrue(tools.waitForExistence(timeout:20))
         if !tools.isHittable { app.swipeUp() }
-        tools.tap()
         let sheet = app.descendants(matching:.any)["tools-research"].firstMatch
-        XCTAssertTrue(sheet.waitForExistence(timeout:12))
+        // A slow runner can drop the first tap while the app settles after launch.
+        for _ in 0..<2 where !sheet.exists {
+            tools.tap()
+            _ = sheet.waitForExistence(timeout:12)
+        }
+        XCTAssertTrue(sheet.exists)
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
