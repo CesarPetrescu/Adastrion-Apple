@@ -172,7 +172,15 @@ public final class CoreAPI {
     }
 
     public func upload(_ file: DraftFile, to chat: String) async throws -> String {
-        var req = try request("/api/chats/\(chat)/uploads")
+        let response = try await multipart(file, path:"/api/chats/\(chat)/uploads", query:[:])
+        guard let name = response.records("files").first?.text("name"), !name.isEmpty else {
+            throw CoreError("Upload could not be verified.")
+        }
+        return name
+    }
+
+    private func multipart(_ file: DraftFile, path: String, query: [String:String]) async throws -> Record {
+        var req = try request(path, query: query)
         let boundary = UUID().uuidString
         let name = file.name.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\"/\\"))).joined(separator: "_")
         req.httpMethod = "POST"
@@ -182,9 +190,27 @@ public final class CoreAPI {
         data.append(Data("\r\n--\(boundary)--\r\n".utf8))
         req.httpBody = data
         let (result, _) = try await perform(req)
-        guard let name = try Record(data: result).records("files").first?.text("name"), !name.isEmpty else {
-            throw CoreError("Upload could not be verified.")
+        return try Record(data:result)
+    }
+
+    public func upload(_ file: DraftFile, toLibrary place: LibraryLocation) async throws -> Record {
+        let response = try await multipart(file, path:"/api/library/upload", query:place.folderQuery())
+        guard let entry = response.records("entries").first, !entry.id.isEmpty else {
+            throw CoreError("File upload could not be verified.")
         }
-        return name
+        return entry
+    }
+
+    public func download(_ entry: Record, from place: LibraryLocation) async throws -> Data {
+        guard UUID(uuidString:entry.id) != nil, entry.text("kind") == "file",
+              let size = entry.number("size"), size >= 0, size <= 32 * 1024 * 1024,
+              UUID(uuidString:entry.text("currentVersionId")) != nil else {
+            throw CoreError("Choose a file up to 32 MB to export from this view.")
+        }
+        var query = place.scope
+        query["versionId"] = entry.text("currentVersionId")
+        let bytes = try await perform(request("/api/library/\(entry.id)/download", query:query)).0
+        guard bytes.count == size else { throw CoreError("The download size changed. Reload this folder.") }
+        return bytes
     }
 }

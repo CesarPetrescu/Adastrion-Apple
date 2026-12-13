@@ -86,6 +86,9 @@ struct ProjectEditor: View {
                     Button("Save changes") { submit(.edit(name:name,instructions:instructions)) }
                 }
             }.disabled(!owner)
+            NavigationLink("Project files") {
+                LibraryView(workspace:workspace,place:LibraryLocation(project:group.id),title:group.text("name"))
+            }
             Section("Members") {
                 ForEach(members) { member in
                     HStack {

@@ -3,9 +3,10 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record)
+    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library
     var id: String {
         switch self {
+        case .library: "library"
         case .projects: "projects"
         case .manage(let project): "manage-" + project.id
         case .preferences: "preferences"
@@ -89,6 +90,7 @@ struct ClientView: View {
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
+                case .library: LibraryView(workspace:workspace,place:LibraryLocation(),title:"My files")
                 case .projects: ProjectsView(workspace: workspace)
                 case .manage(let group): ProjectEditor(workspace: workspace, group: group)
                 case .preferences: PreferencesView(workspace: workspace)
@@ -146,6 +148,7 @@ struct ClientView: View {
                 Button {
                     project = nil; deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
                 } label: { Label("All chats",systemImage:"bubble.left.and.bubble.right") }
+                Button("My files",systemImage:"folder") { sheet = .library }
                 if workspace.codeEnabled {
                     Button { deviceFilter = nil; project = nil; workspace.filter = "Code" } label: {
                         Label("Code", systemImage:"chevron.left.forwardslash.chevron.right")
