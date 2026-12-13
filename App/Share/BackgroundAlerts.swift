@@ -60,7 +60,7 @@ import BackgroundTasks
 
     static func check(post: Bool) async {
         guard var record = ledger,
-              let api = session ?? Vault.read().flatMap({ try? CoreAPI(origin:Origin($0.origin),cookie:$0.token) }),
+              let api = session ?? (try? Vault.read()).flatMap({ try? CoreAPI(origin:Origin($0.origin),cookie:$0.token) }),
               let chats = try? await api.call("/api/chats").records("chats") else { return }
         let inbox = try? await api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"]).records("items")
         guard ledger?.user == record.user else { return }
