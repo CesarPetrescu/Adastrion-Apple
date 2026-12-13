@@ -10,7 +10,9 @@ let package = Package(
     // CryptoKit on Apple platforms; swift-crypto provides the same API on Linux only.
     dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0")],
     targets: [
-        .target(name: "AdastrionClient"),
+        .target(name: "AdastrionClient", dependencies: [
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))
+        ]),
         .target(name: "AdastrionHost", dependencies: [
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))
         ], resources: [.copy("Pi")]),

@@ -6,8 +6,10 @@ public struct Post: Identifiable {
     public var role: String
     public var text: String
     public var photos: [String]
-    /// Generated UI specs (show_ui arguments) in this message.
+    /// Generated UI specs (show_ui arguments) in this message; `Transcript.posts` drops failed and superseded ones.
     public var visuals: [Record]
+    /// The show_ui call ids, parallel to `visuals`.
+    var visualCalls: [String]
     public var tool: String
     public var failed: Bool
 
@@ -22,8 +24,9 @@ public struct Post: Identifiable {
             let source = block.text("url", block.text("data"))
             return source.isEmpty ? nil : source
         }
-        visuals = blocks.filter { $0.text("type") == "toolCall" && $0.text("name") == "show_ui" }
-            .map { $0.object("arguments") }.filter { !$0.records("blocks").isEmpty }
+        let shows = blocks.filter { $0.text("type") == "toolCall" && $0.text("name") == "show_ui" && !$0.object("arguments").records("blocks").isEmpty }
+        visuals = shows.map { $0.object("arguments") }
+        visualCalls = shows.map { $0.text("id") }
         let plain = blocks.compactMap { part -> String? in
             switch part.text("type") {
             case "text": return part.text("text")
@@ -35,6 +38,27 @@ public struct Post: Identifiable {
         if role == "bashExecution" { text = message.text("command") + "\n" + message.text("output") }
         if text.isEmpty { text = message.text("summary", message.text("errorMessage")) }
         if !tool.isEmpty { text = String(text.prefix(12_000)) }
+    }
+}
+
+/// A show_ui stepper or slider whose numbers pass Core's checks, so building the control can't trap; nil otherwise.
+public struct NumberInput: Equatable {
+    public let value: Double
+    public let step: Double
+    public let range: ClosedRange<Double>
+
+    public init?(_ block: Record) {
+        var n: [String: Double] = [:]
+        for key in ["value", "min", "max", "step"] {
+            guard let raw = block.fields[key] else { continue }
+            guard let number = (raw as? NSNumber)?.doubleValue, number.isFinite else { return nil }
+            n[key] = number
+        }
+        let step = n["step"] ?? 1
+        guard let value = n["value"], step > 0, block.text("kind") != "slider" || (n["min"] != nil && n["max"] != nil) else { return nil }
+        let low = n["min"] ?? -.greatestFiniteMagnitude, high = n["max"] ?? .greatestFiniteMagnitude
+        guard low < high, low <= value, value <= high else { return nil }
+        (self.value, self.step, range) = (value, step, low...high)
     }
 }
 
@@ -54,7 +78,30 @@ public struct Transcript {
 
     public var posts: [Post] {
         let ids = Set(live.map(\.id))
-        return history.filter { !ids.contains($0.id) } + live
+        return Self.settleVisuals(history.filter { !ids.contains($0.id) } + live)
+    }
+
+    /// As on the web: a show_ui call whose result failed draws no visual (Core refused its spec), and its error row
+    /// goes too once a later show_ui in the same turn did not fail. Results are matched by call id.
+    static func settleVisuals(_ posts: [Post]) -> [Post] {
+        let failed = Set(posts.filter { $0.role == "toolResult" && $0.failed }.map { String($0.id.dropFirst(5)) })
+        var retried = Set<String>(), pending: [String] = []
+        for post in posts {
+            if post.role == "user" { pending = [] }
+            if post.role == "assistant" {
+                for call in post.visualCalls {
+                    if failed.contains(call) { pending.append(call) } else { retried.formUnion(pending); pending = [] }
+                }
+            }
+        }
+        return posts.compactMap { post in
+            if post.role == "toolResult", post.tool == "show_ui", retried.contains(String(post.id.dropFirst(5))) { return nil }
+            var post = post
+            let keep = post.visualCalls.map { !failed.contains($0) }
+            post.visuals = zip(post.visuals,keep).filter(\.1).map(\.0)
+            post.visualCalls = zip(post.visualCalls,keep).filter(\.1).map(\.0)
+            return post
+        }
     }
 
     public func matches(_ query: String) -> [String] {
