@@ -159,6 +159,18 @@ public final class CoreAPI {
         return (account, token)
     }
 
+    /// Use a host-only session cookie in a dedicated, non-persistent web view.
+    public func webSession() throws -> HTTPCookie {
+        guard !cookie.isEmpty, cookie.utf8.allSatisfy({ (33...126).contains($0) && ![44,59].contains($0) }),
+              let value = HTTPCookie.cookies(withResponseHeaderFields: [
+                "Set-Cookie":"ac_session=\(cookie); Path=/; Secure; HttpOnly; SameSite=Strict"
+              ],for:origin.url).first, value.name == "ac_session", value.value == cookie,
+              value.domain.lowercased() == origin.url.host?.lowercased(), value.isSecure, value.isHTTPOnly else {
+            throw CoreError("Sign in again to open this page.")
+        }
+        return value
+    }
+
     public func socket() throws -> URLSessionWebSocketTask {
         let req = try request("/api/ws", query: ["include": "device", "codeWatch": "1"], socket: true)
         let task = session.webSocketTask(with: req)

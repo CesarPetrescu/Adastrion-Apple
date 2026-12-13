@@ -19,7 +19,7 @@ struct ProjectsView: View {
                             Text(invitation.text("projectName")).font(.headline)
                             Text(invitation.text("invitedBy")).foregroundStyle(.secondary)
                             HStack {
-                                Button("Accept") { respond(invitation, accept:true) }
+                                Button("Accept") { respond(invitation, accept:true) }.accessibilityIdentifier("invitation-accept")
                                 Button("Decline", role:.destructive) { respond(invitation, accept:false) }
                             }.buttonStyle(.bordered)
                         }
@@ -74,6 +74,7 @@ struct ProjectEditor: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var confirmation: String?
+    @State private var page: WebPage?
     @State private var pending: ProjectAction?
     private var owner: Bool { group.text("role") == "owner" && group.text("ownerId") == workspace.account.id }
     var body: some View {
@@ -88,6 +89,13 @@ struct ProjectEditor: View {
             }.disabled(!owner)
             NavigationLink("Project files") {
                 LibraryView(workspace:workspace,place:LibraryLocation(project:group.id),title:group.text("name"))
+            }
+            Section("Collaboration") {
+                NavigationLink("Group chats") { GroupsView(workspace:workspace,group:group) }
+                Button("Project board") { page = .board(group.id) }
+                Button("Coordinator and workers") { page = .coordinator(group.id) }
+                Button("Continuous work") { page = .continuous(group.id) }
+                Button("Project overview") { page = .project(group.id) }
             }
             Section("Members") {
                 ForEach(members) { member in
@@ -137,6 +145,7 @@ struct ProjectEditor: View {
         }
         .formStyle(.grouped).disabled(busy)
         .navigationTitle(group.text("name"))
+        .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
         .confirmationDialog(confirmation ?? "", isPresented: Binding(get:{confirmation != nil}, set:{if !$0 {confirmation = nil}}), titleVisibility:.visible) {
             Button("Confirm") { if let pending { submit(pending) } }
             Button("Cancel",role:.cancel) { pending = nil }

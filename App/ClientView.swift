@@ -3,9 +3,11 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library
+    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library, team, tools
     var id: String {
         switch self {
+        case .tools: "tools"
+        case .team: "team"
         case .library: "library"
         case .projects: "projects"
         case .manage(let project): "manage-" + project.id
@@ -90,6 +92,8 @@ struct ClientView: View {
         .sheet(item: $sheet) { item in
             NavigationStack {
                 switch item {
+                case .team: TeamView(workspace:workspace,finish:finish)
+                case .tools: ToolsView(workspace:workspace)
                 case .library: LibraryView(workspace:workspace,place:LibraryLocation(),title:"My files")
                 case .projects: ProjectsView(workspace: workspace)
                 case .manage(let group): ProjectEditor(workspace: workspace, group: group)
@@ -148,7 +152,12 @@ struct ClientView: View {
                 Button {
                     project = nil; deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
                 } label: { Label("All chats",systemImage:"bubble.left.and.bubble.right") }
+                Button("Team and Inbox",systemImage:"person.2") { sheet = .team }
+                    .accessibilityIdentifier("open-team")
+                Button("Tools",systemImage:"square.grid.2x2") { sheet = .tools }
+                    .accessibilityIdentifier("open-tools")
                 Button("My files",systemImage:"folder") { sheet = .library }
+                    .accessibilityIdentifier("open-files")
                 if workspace.codeEnabled {
                     Button { deviceFilter = nil; project = nil; workspace.filter = "Code" } label: {
                         Label("Code", systemImage:"chevron.left.forwardslash.chevron.right")
@@ -177,6 +186,7 @@ struct ClientView: View {
                 }
                 Button("New project",systemImage:"folder.badge.plus") { sheet = .newProject }
                 Button("Manage projects",systemImage:"person.2") { sheet = .projects }
+                    .accessibilityIdentifier("open-projects")
             }
             Section {
                 Picker("Show",selection:$workspace.filter) {

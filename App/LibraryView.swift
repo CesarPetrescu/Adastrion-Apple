@@ -80,7 +80,7 @@ struct LibraryView: View {
                             } else {
                                 Button { download(entry) } label: {
                                     Label(entry.text("name"),systemImage:"doc")
-                                }.buttonStyle(.borderless)
+                                }.buttonStyle(.borderless).accessibilityIdentifier("export-" + entry.id)
                                 Spacer()
                             }
                             Menu {

@@ -80,7 +80,9 @@ final class Workspace {
     #if DEBUG
     private var sample = false
     static func testWorkspace() throws -> Workspace {
-        let session = Workspace(api:CoreAPI(origin:try Origin("https://example.invalid")),
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TestServer.self]
+        let session = Workspace(api:CoreAPI(origin:try Origin("https://example.invalid"),configuration:config),
                                 account:Record(["id":"sample"]),controller:Controller(kind:"ios",id:"tester"))
         session.sample = true
         session.loading = false
@@ -412,3 +414,32 @@ final class Workspace {
         } catch { report(error); reconcile(chat.id) }
     }
 }
+
+#if DEBUG
+/// UI fixtures never fall through to a network transport.
+private final class TestServer: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let body: String
+        switch url.path {
+        case "/api/atlas/status": body = #"{"enabled":true,"team":true,"admissionOpen":true}"#
+        case "/api/agents": body = #"{"agents":[{"id":"d5cb3542-eea8-4598-8ff1-8f09649ee943","kind":"atlas","name":"Atlas","state":"active","presence":"idle"}]}"#
+        case "/api/attention": body = #"{"items":[{"kind":"task","state":"waiting","key":"sample"}]}"#
+        case "/api/agent-tasks": body = #"{"tasks":[]}"#
+        case "/api/library": body = #"{"entries":[{"id":"doc","kind":"file","name":"Route notes.txt"}]}"#
+        case "/api/project-invitations": body = #"{"invitations":[{"projectId":"invited","projectName":"Alpine routes","invitedBy":"Example"}]}"#
+        case "/api/agent-routines": body = #"{"routines":[]}"#
+        default:
+            if url.path.hasSuffix("/prompt") { body = #"{"ok":true}"# }
+            else { body = "{}" }
+        }
+        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:["Content-Type":"application/json"])!
+        client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:Data(body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+#endif

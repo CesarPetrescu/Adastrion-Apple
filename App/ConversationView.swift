@@ -5,6 +5,7 @@ import AdastrionClient
 struct ConversationView: View {
     @Bindable var workspace: Workspace
     let chat: Record
+    @State private var advanced: WebPage?
     @State private var inspector = false
     @State private var settings = false
     @State private var follow = true
@@ -51,10 +52,14 @@ struct ConversationView: View {
                 Text(chat.text("model"))
                 Text(chat.text("harness").uppercased())
                 if available { Button("Chat settings") { settings = true } }
+                Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") {
+                    advanced = chat.isCode ? .codeChat(chat.id) : .chat(chat.id)
+                }
                 Button("Reload conversation") { Task { await workspace.load(chat.id) } }
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
         }
+        .sheet(item:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { WebPanel(workspace:workspace,page:$0) }
         .sheet(isPresented:$inspector) {
             NavigationStack { FileInspector(workspace:workspace,chat:chat) }
                 #if os(macOS)

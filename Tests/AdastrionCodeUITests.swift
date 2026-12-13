@@ -17,6 +17,7 @@ final class AdastrionCodeUITests: XCTestCase {
         #if os(macOS)
         row.click()
         #else
+        if !row.isHittable { app.swipeUp() }
         row.tap()
         #endif
         XCTAssertTrue(app.buttons["Take control"].waitForExistence(timeout: 10))
@@ -26,6 +27,32 @@ final class AdastrionCodeUITests: XCTestCase {
         chat.lifetime = .keepAlways
         add(chat)
     }
+
+    @MainActor
+    private func checkScreen(_ entry: String, _ expected: String, _ name: String) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace"]
+        app.launch()
+        let row = app.descendants(matching: .any)["open-" + entry].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        #if os(macOS)
+        row.click()
+        #else
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        #endif
+        XCTAssertTrue(app.descendants(matching:.any)[expected].firstMatch.waitForExistence(timeout: 12))
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
+    @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
+    @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }
+    @MainActor func testInvitations() { checkScreen("projects", "invitation-accept", "Invitations") }
 
     @MainActor
     func testRecoveryDoesNotSendUntilRequested() throws {

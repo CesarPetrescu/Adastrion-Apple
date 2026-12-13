@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import WebKit
+import AdastrionClient
+
+/// Each presentation receives one ephemeral cookie store bound to the signed-in origin.
+/// There is no JavaScript bridge, no credential in the URL and no shared browser history.
+@MainActor
+private final class PageSession: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published var problem: String?
+    @Published var loading = true
+    @Published var back = false
+    private var origin: Origin?
+    let web: WKWebView
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        web = WKWebView(frame:.zero,configuration:config)
+        super.init()
+        web.navigationDelegate = self
+        web.allowsBackForwardNavigationGestures = true
+    }
+
+    func open(_ page: WebPage, in workspace: Workspace) async {
+        problem = nil
+        loading = true
+        do {
+            let server = workspace.api.origin
+            let url = try page.url(on:server,admin:workspace.account.flag("isAdmin"))
+            let cookie = try workspace.api.webSession()
+            origin = server
+            await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+            guard !Task.isCancelled, origin == server else { return }
+            web.load(URLRequest(url:url))
+        } catch { problem = error.localizedDescription; loading = false }
+    }
+
+    func end() {
+        origin = nil
+        web.stopLoading()
+        web.navigationDelegate = nil
+        web.configuration.websiteDataStore.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast) {}
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let address = action.request.url, let origin else { decisionHandler(.cancel); return }
+        if action.targetFrame?.isMainFrame == false {
+            // The server's browser/editor previews are sandboxed HTTPS subframes.
+            decisionHandler(["https","about","blob"].contains(address.scheme ?? "") ? .allow : .cancel)
+        } else if origin.contains(address) {
+            if action.targetFrame == nil {
+                decisionHandler(.cancel)
+                webView.load(action.request)
+            } else { decisionHandler(.allow) }
+        } else {
+            decisionHandler(.cancel)
+            loading = false
+            problem = "External sign-in and links must be opened separately in your browser."
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loading = false
+        back = webView.canGoBack
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
+    private func fail(_ error: Error) {
+        if (error as? URLError)?.code == .cancelled { return }
+        problem = error.localizedDescription
+        loading = false
+    }
+}
+
+#if os(iOS)
+private struct PageContent: UIViewRepresentable {
+    let web: WKWebView
+    func makeUIView(context: Context) -> WKWebView { web }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+#else
+private struct PageContent: NSViewRepresentable {
+    let web: WKWebView
+    func makeNSView(context: Context) -> WKWebView { web }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+#endif
+
+struct WebPanel: View {
+    let workspace: Workspace
+    let page: WebPage
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var session = PageSession()
+
+    var body: some View {
+        VStack(spacing:0) {
+            HStack(spacing:16) {
+                Button("Back",systemImage:"chevron.left") { session.web.goBack() }
+                    .labelStyle(.iconOnly).disabled(!session.back)
+                Spacer()
+                Label(workspace.api.origin.url.host ?? "Adastrion",systemImage:"lock")
+                    .font(.caption).lineLimit(1)
+                Spacer()
+                Button("Reload",systemImage:"arrow.clockwise") {
+                    Task { await session.open(page,in:workspace) }
+                }.labelStyle(.iconOnly)
+                Button("Done") { dismiss() }
+            }.padding()
+            Divider()
+            if session.loading { ProgressView().padding(8) }
+            if let problem = session.problem { Text(problem).font(.callout).foregroundStyle(.red).padding() }
+            PageContent(web:session.web)
+        }
+        #if os(macOS)
+        .frame(minWidth:760,minHeight:550)
+        #endif
+        .task { await session.open(page,in:workspace) }
+        .onDisappear {
+            session.end()
+            Task { await workspace.refresh() }
+        }
+    }
+}
+
+struct ToolsView: View {
+    let workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var page: WebPage?
+    var body: some View {
+        List {
+            Section("Work") {
+                link("Research","magnifyingglass",.research).accessibilityIdentifier("tools-research")
+                link("Schedules and automations","calendar",.schedules)
+                link("Projects and group chats","person.3",.projects)
+                link("File history and sharing","folder",.files)
+                if workspace.codeEnabled {
+                    link("Computer settings","desktopcomputer",.code)
+                    link("Code permissions","hand.raised",.permissions)
+                }
+            }
+            Section("Settings and connections") {
+                ForEach(WebPage.Preference.allCases,id:\.self) { option in
+                    link(option.title,"gearshape",.settings(option))
+                }
+            }
+            if workspace.account.flag("isAdmin") {
+                Section("Server") { link("Administration","server.rack",.admin) }
+            }
+        }
+        .navigationTitle("Tools")
+        .toolbar { Button("Done") { dismiss() } }
+        .sheet(item:$page) { WebPanel(workspace:workspace,page:$0) }
+    }
+    private func link(_ title: String, _ symbol: String, _ destination: WebPage) -> some View {
+        Button { page = destination } label: {
+            HStack {
+                Label(title,systemImage:symbol)
+                Spacer()
+                Image(systemName:"globe").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
