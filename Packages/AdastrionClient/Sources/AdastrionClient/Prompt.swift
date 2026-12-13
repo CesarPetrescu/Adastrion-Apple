@@ -37,6 +37,14 @@ public struct PromptDraft {
     public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     public init() {}
 
+    /// Text controls can submit the same value again when their focus or enabled state changes.
+    /// Keep a stable request ID until the draft actually changes.
+    public mutating func updateText(_ value: String, revision: Int?) {
+        guard value != text else { return }
+        edit(revision: revision)
+        text = value
+    }
+
     public mutating func edit(revision: Int?) {
         if empty { self.revision = revision }
         key = UUID().uuidString

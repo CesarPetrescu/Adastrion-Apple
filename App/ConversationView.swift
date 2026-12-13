@@ -178,7 +178,9 @@ struct ConversationView: View {
             }
             HStack(alignment:.bottom, spacing:6) {
                 AttachmentButton(workspace:workspace,chat:chat)
-                TextField("Message",text:Binding(get:{draft.text}, set:{ text in workspace.edit(chat) { $0.text = text } }),axis:.vertical)
+                let editor = workspace.composerEpoch[chat.id, default: 0]
+                TextField("Message",text:Binding(get:{draft.text}, set:{ workspace.typeMessage($0, in: chat, editor: editor) }),axis:.vertical)
+                    .id(editor)
                     .lineLimit(1...6).textFieldStyle(.plain).padding(12)
                     .background(.quaternary.opacity(0.55),in:RoundedRectangle(cornerRadius:15))
                 Button {

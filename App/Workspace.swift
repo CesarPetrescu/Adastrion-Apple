@@ -339,6 +339,13 @@ final class Workspace {
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
+    func typeMessage(_ text: String, in chat: Record, editor: Int) {
+        guard !sending.contains(chat.id), editor == composerEpoch[chat.id, default: 0] else { return }
+        drafts[chat.id, default: PromptDraft()].updateText(text, revision: chat.execution.number("controllerRevision"))
+    }
+
+    private(set) var composerEpoch: [String:Int] = [:]
+
     func edit(_ chat: Record, _ operation: (inout PromptDraft) -> Void) {
         var draft = drafts[chat.id] ?? PromptDraft()
         draft.edit(revision: chat.execution.number("controllerRevision"))
@@ -370,7 +377,10 @@ final class Workspace {
             let body = try draft.body(for: latest, controller: controller, device: device(latest), running: running)
             let result = try await api.call("/api/chats/\(id)/prompt", "POST", body)
             guard result.flag("ok") else { throw CoreError("Delivery is uncertain. Retry the unchanged draft.") }
-            if drafts[id]?.key == key { drafts[id] = nil }
+            if drafts[id]?.key == key {
+                composerEpoch[id, default: 0] += 1
+                drafts.removeValue(forKey: id)
+            }
             if selected == id { status = ""; reconcile(id) }
         } catch {
             report(error)
