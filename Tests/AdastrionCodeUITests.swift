@@ -132,18 +132,18 @@ final class AdastrionCodeUITests: XCTestCase {
     @MainActor func testRelaunchShowsContent() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        // By identifier, and only once the new process is in front: a query that starts while the
-        // previous instance is still going away can miss content that is already on screen.
+        // By identifier, only once the new process is in front, and with a new query per process: an element
+        // resolved before a relaunch can stay bound to the old one (CI 49093832896: "Lost connection to the application").
         let passes: [([String], String, String?)] = [(["--test-workspace"], "open-chat-sample", nil), ([], "offline-demo", "Explore offline demo")]
         for (arguments, id, label) in passes {
             app.launchArguments = arguments
             app.launch()
             XCTAssertTrue(app.wait(for:.runningForeground, timeout:20), "running \(arguments)")
-            let content = app.descendants(matching:.any)[id].firstMatch
-            XCTAssertTrue(content.waitForExistence(timeout:20), "content \(arguments)")
+            XCTAssertTrue(app.descendants(matching:.any)[id].firstMatch.waitForExistence(timeout:20), "content \(arguments)")
             app.terminate()
             app.launch()
             XCTAssertTrue(app.wait(for:.runningForeground, timeout:20), "running after relaunch \(arguments)")
+            let content = app.descendants(matching:.any)[id].firstMatch
             XCTAssertTrue(content.waitForExistence(timeout:10), "content after relaunch \(arguments)")
             XCTAssertTrue(content.isHittable)
             if let label { XCTAssertEqual(content.label, label) }
@@ -182,9 +182,9 @@ final class AdastrionCodeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--test-workspace"]
         app.launch()
-        let chat = app.descendants(matching:.any)["open-chat-sample"].firstMatch
-        let toggle = app.descendants(matching:.any)["toggle-projects"].firstMatch
-        let project = app.descendants(matching:.any)["filter-project-hiking"].firstMatch
+        var chat = app.descendants(matching:.any)["open-chat-sample"].firstMatch
+        var toggle = app.descendants(matching:.any)["toggle-projects"].firstMatch
+        var project = app.descendants(matching:.any)["filter-project-hiking"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout:20))
         XCTAssertTrue(toggle.waitForExistence(timeout:5))
         XCTAssertLessThan(chat.frame.minY, toggle.frame.minY)
@@ -201,6 +201,11 @@ final class AdastrionCodeUITests: XCTestCase {
         }
         app.terminate()
         app.launch()
+        XCTAssertTrue(app.wait(for:.runningForeground, timeout:20))
+        // New queries for the new process (see testRelaunchShowsContent).
+        chat = app.descendants(matching:.any)["open-chat-sample"].firstMatch
+        toggle = app.descendants(matching:.any)["toggle-projects"].firstMatch
+        project = app.descendants(matching:.any)["filter-project-hiking"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout:20))
         XCTAssertEqual(project.exists, !open, "projects section state is remembered")
         toggle.tap()
