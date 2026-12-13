@@ -101,11 +101,15 @@ final class Workspace {
     private var historyTask: Task<Void, Never>?
     private var indexTask: Task<Void, Never>?
     private var retries: [String: Task<Void, Never>] = [:]
+    /// Chat → key of an unconfirmed send whose retry found its computer away. It goes out once, when that session can
+    /// take it again; other failures keep their backoff.
+    private var waiting: [String: String] = [:]
     /// The latest membership check of each chat a list read left out. A newer list or record supersedes it.
     private var checks: [String: UUID] = [:]
-    /// The chat whose Files and transfers sheet is open. Shares and alerts wait to navigate until it closes,
-    /// so its text editor is not torn down.
+    /// The chat whose Files and transfers sheet, or Workspace and tools sheet, is open. Both can hold a text editor:
+    /// shares and alerts wait to navigate until they close.
     var transfersOpen: String?
+    var toolsOpen: String?
 
     init(api: CoreAPI, account: Record, controller: Controller) {
         self.api = api
@@ -144,6 +148,7 @@ final class Workspace {
         indexTask?.cancel()
         retries.values.forEach { $0.cancel() }
         retries.removeAll()
+        waiting.removeAll()
         outbox = Outbox()
         connected = false
         drafts.removeAll()
@@ -269,7 +274,9 @@ final class Workspace {
         if noticeChat == id { noticeChat = nil; notice = nil }
         if selected == id { selected = nil; timeline = Transcript() }
         if transfersOpen == id { transfersOpen = nil }
+        if toolsOpen == id { toolsOpen = nil }
         drafts[id] = nil
+        waiting[id] = nil
         outbox.forget(id)
         flushDrafts()
         chats.removeAll { $0.id == id }
@@ -365,7 +372,7 @@ final class Workspace {
                 let keys = ["controller","controllerRevision","connection","stopUnconfirmed","queue"]
                 let next = chat.execution.merging(frame.fields.filter { keys.contains($0.key) })
                 update(chat.merging(["execution":next.fields]))
-                resumeCode()
+                resumeCode(id)
             }
         case "error", "toast":
             if type == "error" || frame.text("level") == "error" { error = frame.text("message", "The server rejected this action.") }
@@ -491,9 +498,15 @@ final class Workspace {
         queueDraft(chat, text: "", files: [file])
     }
 
-    func send(_ chat: Record) async {
+    /// `expecting`: a retry's key. Anything else in the composer by now is left for the person to send.
+    func send(_ chat: Record, expecting: String? = nil) async {
         let id = chat.id
-        guard var draft = drafts[id], !draft.empty, !sending.contains(id), canControl(chat) else { return }
+        guard var draft = drafts[id], !draft.empty, !sending.contains(id), !draft.conflict,
+              expecting == nil || draft.key == expecting else { return }
+        guard canControl(chat) else {
+            if outbox.pending[id] == draft.key { waiting[id] = draft.key }
+            return
+        }
         flushDrafts()
         sending.insert(id)
         defer {
@@ -520,7 +533,7 @@ final class Workspace {
             }
             let body = try outbox.body(id, key: key) {
                 try draft.body(for: latest, controller: controller, device: device(latest), running: running)
-            }
+            }.merging(try draft.control(for: latest, controller: controller, device: device(latest))) { $1 }
             guard signedIn() else { return }
             drafts[id]?.posting(body)
             flushDrafts()
@@ -545,12 +558,16 @@ final class Workspace {
                         try? await Task.sleep(for: .seconds(delay))
                         guard !Task.isCancelled, let self, connected, outbox.pending[id] == key, drafts[id]?.key == key,
                               let chat = chats.first(where: { $0.id == id }) else { return }
-                        await send(chat)
+                        await send(chat, expecting: key)
                     }
                 }
                 return
             }
-            if posted, drafts[id]?.key == key { drafts[id]?.refused() }
+            if posted, drafts[id]?.key == key {
+                // Core holds another message under this key: the composer offers to send this one as new.
+                if (error as? CoreError)?.code == "request_key_reused" { drafts[id]?.reused(); return }
+                drafts[id]?.refused()
+            }
             report(error)
             if (error as? CoreError)?.code.hasPrefix("controller_") == true { reconcile(id) }
         }
@@ -559,14 +576,23 @@ final class Workspace {
     /// After a reconnect: retries the sends whose outcome is unknown, with their original body.
     func resend() async {
         for (id, key) in outbox.pending where drafts[id]?.key == key {
-            if let chat = chats.first(where: { $0.id == id }) { await send(chat) }
+            if let chat = chats.first(where: { $0.id == id }) { await send(chat, expecting: key) }
         }
     }
 
-    /// A Code retry waits for its computer: send it as soon as the session can take it again.
-    private func resumeCode() {
-        for (id, key) in outbox.pending where drafts[id]?.key == key && !sending.contains(id) {
-            if let chat = chats.first(where: { $0.id == id }), chat.isCode, canControl(chat) { Task { await send(chat) } }
+    /// A message changed after an earlier version may have been sent goes out as a new message, under a new key.
+    /// Content shared meanwhile still waits for a confirmed send.
+    func sendAsNew(_ chat: Record) async {
+        edit(chat) { _ in }
+        await send(chat)
+    }
+
+    /// Retries that found their computer away go out once each, when their own session can take them again.
+    private func resumeCode(_ only: String? = nil) {
+        for (id, key) in waiting where only == nil || only == id {
+            guard let chat = chats.first(where: { $0.id == id }), canControl(chat) else { continue }
+            waiting[id] = nil
+            Task { await send(chat, expecting: key) }
         }
     }
 

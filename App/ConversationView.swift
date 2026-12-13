@@ -6,7 +6,6 @@ struct ConversationView: View {
     @Bindable var workspace: Workspace
     let chat: Record
     @State private var chatTools = false
-    @State private var advanced = false
     @State private var inspector = false
     @State private var settings = false
     @State private var finding = false
@@ -67,14 +66,15 @@ struct ConversationView: View {
                     Button("Files and transfers",systemImage:"folder") { workspace.transfersOpen = chat.id }
                 }
                 Button("Chat tools and workers") { chatTools = true }
-                Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") { advanced = true }
+                Button(chat.isCode ? "Full Code session" : "Workspace, goals and tools") { workspace.toolsOpen = chat.id }
                 Button("Find in conversation",systemImage:"magnifyingglass") { finding = true; follow = false }
                 Button("Reload conversation") { Task { await workspace.load(chat.id) } }
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
         }
         .sheet(isPresented:$chatTools) { ChatToolsView(workspace:workspace,chat:chat) }
-        .sheet(isPresented:$advanced,onDismiss:{ Task { await workspace.load(chat.id) } }) { ChatWorkspaceView(workspace:workspace,chat:chat) }
+        .sheet(isPresented:Binding(get:{ workspace.toolsOpen == chat.id },set:{ workspace.toolsOpen = $0 ? chat.id : nil }),
+               onDismiss:{ Task { await workspace.load(chat.id) } }) { ChatWorkspaceView(workspace:workspace,chat:chat) }
         .sheet(isPresented:Binding(get:{ workspace.transfersOpen == chat.id },set:{ workspace.transfersOpen = $0 ? chat.id : nil })) {
             NavigationStack { TransfersView(workspace:workspace,chat:chat) }
                 #if os(macOS)
@@ -100,7 +100,7 @@ struct ConversationView: View {
         }
         .confirmationDialog("Use this choice?",isPresented:Binding(get:{choice != nil},set:{ if !$0 { choice = nil } }),presenting:choice) { value in
             Button("Append") { workspace.queueDraft(chat,text:value) }
-            Button("Replace") { workspace.queueDraft(chat,text:value,replace:true) }
+            Button("Replace") { workspace.queueDraft(chat,text:value,replace:!holding) }
             Button("Cancel",role:.cancel) {}
         } message: { value in Text(value) }
         .sheet(item:$preview) { item in
@@ -114,13 +114,15 @@ struct ConversationView: View {
         }
     }
 
-    /// A generated choice fills an empty composer and asks before changing typed text. While a message is
-    /// being delivered it waits for the next draft (`queueDraft`), so the pending message keeps its client id.
+    /// A generated choice fills an empty composer and asks before changing typed text. While new content is held
+    /// (a message is being delivered or unresolved) it is added to what waits, never replacing it, so the pending
+    /// message keeps its client id and a held share stays.
     private func choose(_ value: String) {
-        if workspace.sending.contains(chat.id) || draft.attempt != nil || draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+        if holding || draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
             workspace.queueDraft(chat,text:value)
         } else { choice = value }
     }
+    private var holding: Bool { draft.holds(pending:workspace.sending.contains(chat.id)) }
 
     private var readOnlyReason: String {
         if chat.managed { return "This conversation is managed by its task." }
@@ -264,9 +266,15 @@ struct ConversationView: View {
                 } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:32)).frame(width:44,height:44) }
                     .keyboardShortcut(.return,modifiers:.command)
                     .buttonStyle(.borderless).accessibilityLabel("Send")
-                    .disabled(draft.empty || stale || !workspace.connected)
+                    .disabled(draft.empty || stale || draft.conflict || !workspace.connected)
             }
             if workspace.sending.contains(chat.id) { ProgressView("Sending…").controlSize(.small) }
+            else if draft.conflict {
+                HStack {
+                    Text("This message was changed after it may have been sent.").font(.caption)
+                    Button("Send as new") { Task { await workspace.sendAsNew(chat) } }.font(.caption)
+                }
+            }
             else if draft.attempt != nil { Text("Not confirmed yet. Send retries it; editing makes it a new message.").font(.caption).foregroundStyle(.secondary) }
             if draft.holding {
                 Label("Added after this message is delivered: " + (draft.heldText.isEmpty ? "shared files" : draft.heldText),systemImage:"tray")
