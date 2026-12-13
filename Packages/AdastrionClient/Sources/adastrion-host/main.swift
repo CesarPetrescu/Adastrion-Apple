@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The host without the Mac app: sign in, register folders and run, from a terminal (Linux and macOS).
+import AdastrionHost
+import Foundation
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let usage = """
+Usage: adastrion-host login <https://server> | status | logout
+       adastrion-host folder add <path> | grant <id> app|atlas on|off | forget <id> | list
+       adastrion-host run
+State: ADASTRION_HOST_HOME (default \(HostPaths.home.path)).
+"""
+
+func ask(_ prompt: String) -> String {
+    print(prompt, terminator: "")
+    fflush(stdout)
+    return readLine()?.trimmingCharacters(in: .whitespaces) ?? ""
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+
+func link() throws -> CoreLink {
+    guard let state = HostPaths.load(), state.signedIn else { fail("Not signed in. Run: adastrion-host login <server>") }
+    return try CoreLink(state: state)
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+do {
+    switch (args.first, args.dropFirst().first) {
+    case ("login", let server?):
+        let link = try CoreLink(state: HostState(server: server))
+        let grant = try await link.authorize(version: AdastrionHostInfo.version)
+        print("To sign in, open \(grant.verificationURIComplete.isEmpty ? grant.verificationURI : grant.verificationURIComplete)")
+        print("and check the code \(grant.userCode).")
+        let account = try await link.redeem(grant)
+        print("Approved by \(account.email) (\(account.name)).")
+        print(AdastrionHostInfo.disclosure.map { "• " + $0 }.joined(separator: "\n"))
+        guard ask("Type yes to accept remote work on this computer for \(account.email): ") == "yes" else {
+            await link.signOut()
+            fail("Not accepted. This computer was signed out.")
+        }
+        let name = ask("Name this device [\(await link.state.deviceName)]: ")
+        try await link.confirm(name: name)
+        print("Signed in as \(await link.state.deviceName).")
+    case ("status", _):
+        guard let s = HostPaths.load() else { print("Not signed in."); break }
+        print("\(s.server) · \(s.deviceName) · \(s.account.email)\(s.confirmedAt == nil ? " · not confirmed" : "")")
+        for f in s.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
+    case ("logout", _):
+        try await link().signOut()
+        print("Signed out.")
+    case ("folder", "list"):
+        for f in try link().state.folders { print("\(f.id)  \(f.path)  app control \(f.appControl ? "on" : "off") · Atlas \(f.atlasDelegation ? "on" : "off")") }
+    case ("folder", "add"):
+        guard args.count == 3 else { fail(usage) }
+        let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
+        let f = try await host.addFolder(URL(fileURLWithPath: args[2]))
+        print("Registered \(f.path) as \(f.id). App control and Atlas are off.")
+    case ("folder", "grant"):
+        guard args.count == 5, ["app", "atlas"].contains(args[3]), ["on", "off"].contains(args[4]) else { fail(usage) }
+        let link = try link()
+        let on = args[4] == "on"
+        guard let folder = await link.state.folders.first(where: { $0.id == args[2] }) else { fail("No such folder.") }
+        if on {
+            let what = args[3] == "app" ? AdastrionHostInfo.appControlConsent : AdastrionHostInfo.atlasConsent
+            guard ask("\(what)\nFolder: \(folder.path)\nType yes to turn it on: ") == "yes" else { fail("Unchanged.") }
+        }
+        let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
+        try await host.setGrants(folder.id, appControl: args[3] == "app" ? on : nil, atlasDelegation: args[3] == "atlas" ? on : nil)
+        print("\(args[3] == "app" ? "App control" : "Atlas delegation") is \(args[4]) for \(folder.path).")
+    case ("folder", "forget"):
+        guard args.count == 3 else { fail(usage) }
+        let host = try await CodeHost(link: try link(), version: AdastrionHostInfo.version)
+        try await host.forget(args[2])
+        print("Forgotten.")
+    case ("run", _):
+        let link = try link()
+        guard await link.state.confirmedAt != nil else { fail("This sign-in was not accepted on this computer. Run login again.") }
+        let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
+        var last = ""
+        host.onChange = { s in
+            let line = "\(s.connection) · \(s.sessions.count) session(s), \(s.sessions.filter(\.running).count) running\(s.lastError.map { " · \($0)" } ?? "")"
+            if line != last { last = line; print(line); fflush(stdout) }
+        }
+        host.start()
+        signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
+        let stop = { (s: Int32) -> DispatchSourceSignal in
+            let src = DispatchSource.makeSignalSource(signal: s)
+            src.setEventHandler { host.stopAll(); host.stop(); exit(0) }
+            src.resume()
+            return src
+        }
+        let signals = [stop(SIGINT), stop(SIGTERM)]
+        _ = signals
+        while true { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
+    default:
+        print(usage)
+    }
+} catch {
+    fail(error.localizedDescription)
+}

@@ -33,9 +33,12 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-      - name: Test shared client
+      - name: Test shared client and Mac host
         if: matrix.platform == 'mac'
         run: swift test --package-path Packages/AdastrionClient
+      - name: Build the host command
+        if: matrix.platform == 'mac'
+        run: swift build --package-path Packages/AdastrionClient --product adastrion-host
       - name: Build test package
         run: bash scripts/build.sh ${{ matrix.platform }}
       - name: Exercise the offline UI

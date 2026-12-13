@@ -34,6 +34,9 @@ struct ClientView: View {
     @State private var logoutPrompt = false
     @State private var projectsOpen = false
     private var projectsKey: String { "sidebar.projects." + workspace.api.origin.url.absoluteString + "." + workspace.account.id }
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     private var rows: [Record] {
         let term = workspace.query
@@ -273,6 +276,9 @@ struct ClientView: View {
                     Spacer()
                     Text("\(online) online").foregroundStyle(.secondary).font(.caption)
                 }
+                #if os(macOS)
+                Button { openWindow(id: "this-mac") } label: { Label("This Mac", systemImage: "laptopcomputer") }
+                #endif
             }
         }
         #endif
