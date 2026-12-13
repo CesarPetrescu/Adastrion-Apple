@@ -210,7 +210,7 @@ struct McpForm: View {
                           text: $draft.headers, axis: .vertical)
                     .font(.system(.body, design: .monospaced)).autocorrectionDisabled()
             } header: { Text("Custom headers as JSON (optional)") } footer: {
-                if let editing, editing.text("url") != draft.url.trimmingCharacters(in: .whitespacesAndNewlines),
+                if let editing, !draft.sameAddress(editing),
                    editing.flag("hasSecret") || editing.flag("hasHeaders") {
                     Text("A new address keeps no saved token, client secret or headers: enter them again, or {} for no headers.").foregroundStyle(.orange)
                 }
