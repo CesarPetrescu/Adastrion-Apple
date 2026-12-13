@@ -11,13 +11,36 @@ final class Session {
         var chatId: String
         var workspaceId: String
         var cwd: String
+        /// The session folder's identity at start: Pi starts and files are read only while `cwd` is still that folder.
+        var cwdId: String?
+        var mode = "direct"
+        var worktree: Worktree?
+        /// Started for an Atlas task: only such a session takes Atlas's answers.
+        var atlas = false
+        /// The sign-in the session belongs to: another server or device never lists or resumes it.
+        var server: String
+        var deviceId: String
         var generation = 0
         var startTree: String?
         var startedAt = Date()
         var replica = Replica()
         var config: Data?
+        /// Core's prompts this session admitted, newest last, at most as many as the hello lists: saved (and flushed)
+        /// before the receipt and again before Pi gets one, so a restart never gives Pi a prompt twice.
+        var commands: [Command] = []
     }
     struct Replica: Codable, Equatable { var generation = 0, offset = 0, sha256 = sha256Hex(Data()) }
+    struct Worktree: Codable, Equatable { var path: String, branch: String, base: String }
+    struct Command: Codable, Equatable {
+        var id: String
+        var givenToPi = false
+        var marker = false
+        /// delivered, failed or stopped; nil while Pi has not answered.
+        var outcome: String?
+        /// The engine generation it was given to.
+        var generation: Int?
+    }
+    static let helloCommands = 64
 
     unowned let host: CodeHost
     var meta: Meta
@@ -39,28 +62,38 @@ final class Session {
     private var waiting: [String: (Frame) -> Void] = [:]
     private(set) var ready = false
     private var starting = false
-    private var prompts: [Frame] = []
-    private var delivering = false
+    /// Admitted, not given to Pi yet.
+    private var prompts: [(id: String, payload: Frame, atlas: Bool)] = []
+    /// The prompt written to Pi that Pi has not answered yet (its preflight), and who waits for that answer.
+    private var inFlight: String?
+    private var answered: [() -> Void] = []
+    /// Admitted by an earlier run of the host and never answered: Pi may have had it, so it is never given again.
+    private var lost: Set<String>
     private(set) var running = false
-    private(set) var questions: [String: Frame] = [:]
-    private var commands: [String: (givenToPi: Bool, marker: Bool)] = [:]
-    private var stopping: [Frame] = []
+    private(set) var questions: [String: (record: Frame, generation: Int)] = [:]
+    /// How each question ended (the first answer wins; the same request again gets the same outcome).
+    private var resolved: [String: (key: String, outcome: String, by: String, response: Frame?)] = [:]
+    private var resolvedOrder: [String] = []
+    private var stops: [(frame: Frame, key: String, by: String)] = []
     var keys = (model: "", internal: "")
     var controller: Frame?
     var lastError: String?
+    /// How long a stop waits for Pi's answer to its prompt and to the abort (the companion's ABORT_MS).
+    static var abortTimeout: TimeInterval = 30
 
     init(host: CodeHost, meta: Meta) throws {
         self.host = host
         self.meta = meta
+        lost = Set(meta.commands.filter { $0.outcome == nil }.map(\.id))
         dir = try HostPaths.directory(HostPaths.home.appendingPathComponent("sessions/\(meta.chatId)"))
         try save()
     }
 
-    func save() throws {
-        try JSONEncoder().encode(meta).write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
-    }
+    func save() throws { try HostPaths.write(try JSONEncoder().encode(meta), to: dir.appendingPathComponent("meta.json")) }
 
     var sessionFile: URL { dir.appendingPathComponent("session.jsonl") }
+    /// Something runs or waits to: a stop has work to do.
+    var busy: Bool { running || inFlight != nil || !prompts.isEmpty || starting }
 
     // MARK: journal and relay
 
@@ -91,12 +124,17 @@ final class Session {
 
     /// What the hello says about this session.
     var hello: Frame {
+        let commands: [Frame] = meta.commands.map { c in
+            var e: Frame = ["id": c.id, "journaled": true, "givenToPi": c.givenToPi || lost.contains(c.id), "marker": c.marker]
+            if c.id == inFlight { e["pending"] = true }
+            if c.outcome == "delivered", let g = c.generation { e["generation"] = g }
+            return e
+        }
         var h: Frame = ["chatId": chatId, "generation": generation, "running": running, "phase": running ? "running" : "idle",
-                        "openTools": [String](), "queue": prompts.compactMap { $0["commandId"] as? String },
-                        "questions": Array(questions.keys), "lastSeq": seq[generation] ?? 0,
+                        "openTools": [String](), "queue": prompts.map { $0.id },
+                        "questions": Array(questions.keys.prefix(256)), "lastSeq": seq[generation] ?? 0,
                         "replica": ["offset": meta.replica.offset, "sha256": meta.replica.sha256],
-                        "commands": commands.map { ["id": $0.key, "journaled": true, "givenToPi": $0.value.givenToPi, "marker": $0.value.marker] },
-                        "folder": ["workspaceId": meta.workspaceId, "mode": "direct", "held": running]]
+                        "commands": commands, "folder": ["workspaceId": meta.workspaceId, "mode": meta.mode, "held": running]]
         if let model = config["model"] as? String { h["coreSettings"] = ["model": model] }
         return h
     }
@@ -147,49 +185,100 @@ final class Session {
 
     // MARK: Core's prompts
 
+    private func record(_ id: String, _ change: (inout Command) -> Void) {
+        if let i = meta.commands.firstIndex(where: { $0.id == id }) { change(&meta.commands[i]) }
+    }
+
+    private func receipt(_ id: String, given: Bool) {
+        host.channel.send(["type": "receipt", "chatId": chatId, "generation": generation, "commandId": id, "givenToPi": given])
+    }
+
+    /// A Core prompt: refused, or recorded on disk before its receipt and given to Pi in turn. A prompt sent again gets
+    /// its receipt again and is never given twice.
     func command(_ f: Frame, payload: Frame) {
-        guard let commandId = f["commandId"] as? String, let message = payload["message"] as? String else {
-            return host.refuse(f["commandId"] as? String, "bad_request", "A prompt needs its message.")
+        let id = f["commandId"] as? String ?? ""
+        guard let message = payload["message"] as? String else { return host.refuse(id, "bad_frame", "A prompt needs its message.") }
+        let atlas = payload["atlas"] as? Bool == true
+        if let e = host.allowed(meta.workspaceId, atlas: atlas) { return host.refuse(id, e.code, e.message) }
+        // one made for another engine is not admitted into this one: Core sends it again at the generation it learns
+        guard f["generation"] as? Int == generation else { return host.refuse(id, "stale_generation", "The session is at generation \(generation).") }
+        if let known = meta.commands.first(where: { $0.id == id }) {
+            receipt(id, given: known.givenToPi || lost.contains(id))
+            if lost.contains(id), known.outcome == nil {
+                record(id) { $0.outcome = "failed" }
+                try? save()
+                note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": "prompt_lost",
+                      "message": "The host restarted before Pi answered this prompt. Review the transcript before sending it again."])
+            }
+            return
         }
-        if payload["atlas"] as? Bool == true, host.folder(meta.workspaceId)?.atlasDelegation != true {
-            return host.refuse(commandId, "registration_disabled", "Atlas delegation is off for this folder on this computer.")
+        meta.commands.append(Command(id: id))
+        if meta.commands.count > Self.helloCommands { meta.commands.removeFirst(meta.commands.count - Self.helloCommands) }
+        do { try save() } catch {
+            meta.commands.removeAll { $0.id == id }
+            return host.refuse(id, "journal_unavailable", "This computer could not record the prompt: \(error.localizedDescription)")
         }
-        guard host.folder(meta.workspaceId)?.appControl == true else {
-            return host.refuse(commandId, "registration_disabled", "App control is off for this folder on this computer.")
-        }
-        if commands[commandId] == nil {
-            commands[commandId] = (false, false)
-            let text = message.replacingOccurrences(of: #"^\[Core command [0-9a-f-]{36} [0-9a-f-]{36}\]\n"#, with: "", options: .regularExpression)
-            note(["type": "prompt_admitted", "requestKey": "core:\(commandId)", "commandId": commandId, "by": "core", "text": String(text.prefix(4000)), "core": true])
-            prompts.append(["commandId": commandId, "payload": payload])
-        }
-        host.channel.send(["type": "receipt", "chatId": chatId, "generation": f["generation"] as? Int ?? 0, "commandId": commandId,
-                           "givenToPi": commands[commandId]?.givenToPi ?? false])
+        let text = message.replacingOccurrences(of: #"^\[Core command [0-9a-f-]{36} [0-9a-f-]{36}\]\n"#, with: "", options: .regularExpression)
+        note(["type": "prompt_admitted", "requestKey": "core:\(id)", "commandId": id, "by": "core", "text": String(text.prefix(4000)), "core": true])
+        prompts.append((id, payload, atlas))
+        receipt(id, given: false)
         deliver()
     }
 
+    /// Ends `id` without Pi: recorded and journaled as failed (`stopped` for a stop's).
+    private func fail(_ id: String, code: String, message: String) {
+        record(id) { $0.outcome = code == "stopped" ? "stopped" : "failed" }
+        note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": code, "message": String(message.prefix(2000))])
+    }
+
+    private func failQueued(code: String, message: String) {
+        guard !prompts.isEmpty else { return }
+        for p in prompts { fail(p.id, code: code, message: message) }
+        prompts = []
+        try? save()
+    }
+
+    /// Why this session may not work now (its folder's grants or identity, or its own folder's), else nil.
+    private func refusal(atlas: Bool = false) -> HostError? {
+        if let e = host.allowed(meta.workspaceId, atlas: atlas) { return e }
+        do { try Folders.verify(meta.cwd, id: meta.cwdId) } catch { return error as? HostError }
+        return nil
+    }
+
     private func deliver() {
-        guard !delivering, let next = prompts.first else { return }
+        guard inFlight == nil, let next = prompts.first else { return }
+        // the grants as they are now, not as they were at admission
+        if let e = refusal(atlas: next.atlas) { return failQueued(code: e.code, message: e.message) }
         guard ready else { return startEngine() }
-        delivering = true
-        let commandId = next["commandId"] as! String
-        let payload = next["payload"] as! Frame
-        var rpc: Frame = ["type": "prompt", "message": payload["message"] as! String,
-                          "streamingBehavior": payload["streamingBehavior"] as? String ?? "followUp"]
-        if let images = payload["images"] { rpc["images"] = images }
-        commands[commandId]?.givenToPi = true
-        host.channel.send(["type": "receipt", "chatId": chatId, "generation": generation, "commandId": commandId, "givenToPi": true])
+        prompts.removeFirst()
+        let id = next.id
+        let g = generation // read before record's exclusive access to meta
+        record(id) { $0.givenToPi = true; $0.generation = g }
+        do { try save() } catch {
+            fail(id, code: "journal_unavailable", message: "This computer could not record the prompt: \(error.localizedDescription)")
+            return deliver()
+        }
+        inFlight = id
+        receipt(id, given: true)
+        var rpc: Frame = ["type": "prompt", "message": next.payload["message"] as! String,
+                          "streamingBehavior": next.payload["streamingBehavior"] as? String ?? "followUp"]
+        if let images = next.payload["images"] { rpc["images"] = images }
         call(rpc, timeout: 1800) { [self] r in
-            prompts.removeFirst()
-            delivering = false
-            let key = "core:\(commandId)"
+            inFlight = nil
+            let key = "core:\(id)"
             if r["success"] as? Bool == true {
-                note(["type": "prompt_delivered", "requestKey": key, "commandId": commandId,
+                record(id) { $0.outcome = "delivered" }
+                note(["type": "prompt_delivered", "requestKey": key, "commandId": id,
                       "disposition": (r["data"] as? Frame)?["disposition"] as? String ?? "started"])
             } else {
-                note(["type": "prompt_failed", "requestKey": key, "commandId": commandId, "code": "engine_error",
+                record(id) { $0.outcome = "failed" }
+                note(["type": "prompt_failed", "requestKey": key, "commandId": id, "code": "engine_error",
                       "message": String((r["error"] as? String ?? "Pi refused the prompt.").prefix(2000))])
             }
+            try? save()
+            let waiting = answered
+            answered = []
+            waiting.forEach { $0() }
             deliver()
         }
     }
@@ -203,7 +292,11 @@ final class Session {
             do {
                 let runtime = try await host.runtime()
                 let ext = try await host.extensionPath()
-                host.queue.async { self.launch(runtime, ext) }
+                host.queue.async { [self] in
+                    // revoked, forgotten or replaced while Node, Pi or the extension came: nothing starts
+                    if let e = refusal(atlas: prompts.contains { $0.atlas }) { starting = false; return failQueued(code: e.code, message: e.message) }
+                    launch(runtime, ext)
+                }
             } catch {
                 host.queue.async { self.failStart(error.localizedDescription) }
             }
@@ -213,11 +306,7 @@ final class Session {
     private func failStart(_ message: String) {
         starting = false
         lastError = message
-        for p in prompts {
-            let id = p["commandId"] as! String
-            note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": "engine_failed", "message": String(message.prefix(2000))])
-        }
-        prompts = []
+        failQueued(code: "engine_failed", message: message)
         host.changed()
     }
 
@@ -277,6 +366,7 @@ final class Session {
         env["PI_CODING_AGENT_DIR"] = agent.path
         env["ADASTRION_API_URL"] = "http://127.0.0.1:\(host.gateway.port)"
         env["ADASTRION_HOLD_MS"] = "600000"
+        env[Sweep.variable] = chatId
         return env
     }
 
@@ -337,20 +427,30 @@ final class Session {
 
     private func exited(_ p: Process, generation g: Int, stderr: String) {
         guard p === process else { return }
-        process = nil; stdin = nil; ready = false; starting = false; delivering = false
+        process = nil; stdin = nil; ready = false; starting = false
         host.unregister(self)
         let pending = waiting
         waiting = [:]
         for (_, done) in pending { done(["type": "response", "success": false, "error": "Pi exited."]) }
         if running || p.terminationStatus != 0, lastError == nil { lastError = "Pi exited (\(p.terminationStatus)). \(stderr)" }
         running = false
-        for id in Array(questions.keys) { note(["type": "question_resolved", "id": id, "outcome": "expired", "by": "host", "reason": "engine_exited"]) }
-        questions = [:]
-        note(["type": "engine_exited", "reason": p.terminationReason == .exit ? "exit" : "signal", "code": Int(p.terminationStatus),
-              "cleanup": "confirmed", "empty": true], at: g)
-        replicate()
-        host.changed()
+        for id in Array(questions.keys) { resolve(id, outcome: "expired", by: "host", reason: "engine_exited") }
+        let reason = p.terminationReason == .exit ? "exit" : "signal", code = Int(p.terminationStatus)
+        sweep(keep: nil) { [self] empty, _ in
+            note(["type": "engine_exited", "reason": reason, "code": code, "cleanup": "unconfirmed", "empty": empty], at: g)
+            replicate()
+            host.changed()
+        }
         if !prompts.isEmpty { deliver() }
+    }
+
+    /// Kills what is left of this session's tree (Pi itself kept when `keep` names it), off the host's queue.
+    private func sweep(keep: pid_t?, _ done: @escaping (Bool, Int) -> Void) {
+        let marker = chatId
+        DispatchQueue.global().async { [self] in
+            let r = Sweep.sweep(marker, keep: keep)
+            host.queue.async { done(r.empty, r.killed) }
+        }
     }
 
     private func call(_ rpc: Frame, timeout: TimeInterval, _ done: @escaping (Frame) -> Void) {
@@ -392,7 +492,7 @@ final class Session {
         case "agent_settled": running = false; host.changed()
         case "extension_ui_request":
             if ["select", "input", "confirm", "editor"].contains(record["method"] as? String ?? ""), let id = record["id"] as? String {
-                questions[id] = record
+                questions[id] = (record, generation)
                 host.changed()
             }
         case "message_end": watchMarker(record)
@@ -408,12 +508,13 @@ final class Session {
         let text = (message["content"] as? String) ?? ((message["content"] as? [Frame]) ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
         guard let m = text.range(of: #"^\[Core command [0-9a-f-]{36} [0-9a-f-]{36}\]"#, options: .regularExpression) else { return }
         let parts = text[m].dropFirst(14).dropLast().split(separator: " ").map(String.init)
-        guard parts.count == 2, commands[parts[0]]?.marker == false else { return }
+        guard parts.count == 2, meta.commands.first(where: { $0.id == parts[0] })?.marker == false else { return }
         let needle = Data(text[m].utf8)
         let g = generation
         func look(_ tries: Int) {
             if (try? Data(contentsOf: sessionFile, options: .mappedIfSafe))?.range(of: needle) != nil {
-                commands[parts[0]]?.marker = true
+                self.record(parts[0]) { $0.marker = true }
+                try? save()
                 note(["type": "command_received", "requestKey": "core:\(parts[0])", "commandId": parts[0], "nonce": parts[1]], at: g)
             } else if tries > 0 {
                 host.queue.asyncAfter(deadline: .now() + 0.1) { look(tries - 1) }
@@ -424,50 +525,113 @@ final class Session {
 
     // MARK: answers and stops
 
+    private func resolve(_ id: String, outcome: String, by: String, key: String = "", response: Frame? = nil, reason: String? = nil) {
+        questions[id] = nil
+        var e: Frame = ["type": "question_resolved", "id": id, "outcome": outcome, "by": by]
+        if !key.isEmpty { e["requestKey"] = key }
+        if let response { e["response"] = response }
+        if let reason { e["reason"] = reason }
+        note(e)
+        resolved[id] = (key, outcome, by, response)
+        resolvedOrder.append(id)
+        if resolvedOrder.count > 256 { resolved[resolvedOrder.removeFirst()] = nil }
+    }
+
+    /// Core's answer: the first one wins; the same request again gets its outcome again. Atlas answers only in a
+    /// session started for Atlas, and only while both grants are on here.
     func answer(_ f: Frame) {
         let id = f["questionId"] as? String ?? "", key = f["requestKey"] as? String ?? ""
         let response = f["response"] as? Frame ?? [:]
+        let refuse = { (code: String, message: String) in self.host.channel.send(["type": "error", "code": code, "message": message, "ref": key]) }
+        let atlas = f["atlas"] as? Bool == true
+        if atlas {
+            guard meta.atlas else { return refuse("forbidden", "Atlas never answers this session's questions; they come to you.") }
+            if let e = host.allowed(meta.workspaceId, atlas: true) { return refuse(e.code, e.message) }
+        }
         var ack: Frame = ["type": "answer.ack", "chatId": chatId, "questionId": id, "requestKey": key]
-        guard questions[id] != nil, ready else { ack["status"] = "invalid"; return host.channel.send(ack) }
-        if f["atlas"] as? Bool == true, host.folder(meta.workspaceId)?.atlasDelegation != true { ack["status"] = "invalid"; return host.channel.send(ack) }
+        if let r = resolved[id] {
+            if ["expired", "invalid"].contains(r.outcome) { ack["status"] = "invalid" }
+            else {
+                ack["status"] = r.key == key ? "accepted" : "already_resolved"
+                ack["resolvedBy"] = r.by
+                if let previous = r.response { ack["response"] = previous }
+            }
+            return host.channel.send(ack)
+        }
+        guard let q = questions[id], ready, (f["generation"] as? Int).map({ $0 == q.generation }) ?? true else {
+            ack["status"] = "invalid"
+            return host.channel.send(ack)
+        }
         var reply: Frame = ["type": "extension_ui_response", "id": id]
         if response["cancelled"] as? Bool == true { reply["cancelled"] = true }
         else if let confirmed = response["confirmed"] as? Bool { reply["confirmed"] = confirmed }
         else if let value = response["value"] as? String, value.utf8.count <= 65536 { reply["value"] = value }
-        else { return host.channel.send(["type": "error", "code": "bad_answer", "message": "The answer is malformed.", "ref": key]) }
+        else { return refuse("bad_answer", "The answer is malformed.") }
         write(reply)
-        questions[id] = nil
-        note(["type": "question_resolved", "id": id, "outcome": reply["cancelled"] != nil ? "cancelled" : "answered", "by": "core",
-              "requestKey": key, "response": response])
-        ack["status"] = "accepted"; ack["resolvedBy"] = "core"; ack["response"] = response
+        let by = atlas ? "atlas" : "core"
+        resolve(id, outcome: reply["cancelled"] != nil ? "cancelled" : "answered", by: by, key: key, response: response)
+        ack["status"] = "accepted"; ack["resolvedBy"] = by; ack["response"] = response
         host.channel.send(ack)
         host.changed()
     }
 
-    /// Clears Pi's queue, cancels its open questions and aborts the run; prompts not yet given to Pi fail as stopped.
+    /// Stops the run: prompts not yet given to Pi fail as stopped; a prompt Pi has not answered is waited for (Pi
+    /// ignores an abort before it answers); then Pi's queue is cleared, its questions cancelled and its run aborted, and
+    /// whatever of the tree is left besides Pi is killed. Confirmed only when Pi acknowledged the abort and no marked
+    /// process is left; the cleanup is always unconfirmed (a process can drop the marker). Concurrent stops share one;
+    /// one of Core's for another generation is refused.
     func stop(_ f: Frame, by: String = "core") {
         let key = f["requestKey"] as? String ?? "stop:\(UUID().uuidString.lowercased())"
-        note(["type": "stop_requested", "by": by, "requestKey": key])
-        let queued = delivering ? Array(prompts.dropFirst()) : prompts
-        prompts = delivering ? Array(prompts.prefix(1)) : []
-        for p in queued {
-            let id = p["commandId"] as! String
-            note(["type": "prompt_failed", "requestKey": "core:\(id)", "commandId": id, "code": "stopped", "message": "Stopped before it reached Pi."])
+        if f["type"] != nil, f["generation"] as? Int != generation {
+            return host.channel.send(["type": "error", "code": "stale_generation", "message": "The session is at generation \(generation).", "ref": key])
         }
-        let finish: (Bool) -> Void = { [self] acked in
-            note(["type": "stop_result", "by": by, "requestKey": key, "generation": generation, "confirmed": true, "cleanup": "confirmed",
-                  "abortAcked": acked, "killed": false])
-            if f["type"] != nil {
-                host.channel.send(["type": "stop.ack", "chatId": chatId, "generation": f["generation"] as? Int ?? generation, "requestKey": key,
-                                   "confirmed": true, "cleanup": "confirmed"])
+        note(["type": "stop_requested", "by": by, "requestKey": key])
+        failQueued(code: "stopped", message: "Stopped before it reached Pi.")
+        stops.append((f, key, by))
+        guard stops.count == 1 else { return }
+        let g = generation
+        let finish = { [self] (abortAcked: Bool, empty: Bool, killed: Int) in
+            let confirmed = abortAcked && empty
+            for s in stops {
+                note(["type": "stop_result", "by": s.by, "requestKey": s.key, "generation": g, "confirmed": confirmed, "cleanup": "unconfirmed",
+                      "abortAcked": abortAcked, "killed": killed])
+                if s.frame["type"] != nil {
+                    host.channel.send(["type": "stop.ack", "chatId": chatId, "generation": g, "requestKey": s.key, "confirmed": confirmed, "cleanup": "unconfirmed"])
+                }
             }
-            running = false
+            stops = []
+            if confirmed { running = false }
             host.changed()
         }
-        guard ready else { return finish(false) }
-        write(["type": "clear_queue"])
-        for id in questions.keys { write(["type": "extension_ui_response", "id": id, "cancelled": true]) }
-        call(["type": "abort"], timeout: 30) { r in finish(r["success"] as? Bool == true) }
+        let halt = { [self] in
+            guard ready, let pid = process?.processIdentifier else {
+                return sweep(keep: process?.processIdentifier) { finish(true, $0, $1) }
+            }
+            write(["type": "clear_queue"])
+            for (id, q) in questions where q.generation == generation {
+                write(["type": "extension_ui_response", "id": id, "cancelled": true])
+                resolve(id, outcome: "cancelled", by: by, reason: "stop")
+            }
+            var acked: Bool?
+            call(["type": "abort"], timeout: Self.abortTimeout) { [self] r in
+                acked = r["success"] as? Bool == true
+                sweep(keep: pid) { finish(acked!, $0, $1) }
+            }
+            // Pi's abort waits for the tools it ends: what it cannot end is killed meanwhile, Pi itself kept
+            host.queue.asyncAfter(deadline: .now() + 5) { [self] in if acked == nil { sweep(keep: pid) { _, _ in } } }
+        }
+        guard inFlight != nil else { return halt() }
+        // Pi answers a prompt after its preflight, and an abort before that answer is a no-op: wait for the answer,
+        // then stop the run it started; past the wait, report unconfirmed and stop that run when the answer comes
+        call(["type": "abort"], timeout: Self.abortTimeout) { _ in }
+        var waited = false
+        answered.append { if !waited { waited = true; halt() } }
+        host.queue.asyncAfter(deadline: .now() + Self.abortTimeout) { [self] in
+            guard !waited else { return }
+            waited = true
+            finish(false, false, 0)
+            answered.append { [self] in write(["type": "clear_queue"]); call(["type": "abort"], timeout: Self.abortTimeout) { _ in } }
+        }
     }
 
     /// Ends the Pi process (forget folder, sign-out, quit).

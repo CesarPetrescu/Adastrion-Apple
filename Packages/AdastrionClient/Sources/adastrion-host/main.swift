@@ -66,7 +66,8 @@ do {
         guard let folder = await link.state.folders.first(where: { $0.id == args[2] }) else { fail("No such folder.") }
         if on {
             let what = args[3] == "app" ? AdastrionHostInfo.appControlConsent : AdastrionHostInfo.atlasConsent
-            guard ask("\(what)\nFolder: \(folder.path)\nType yes to turn it on: ") == "yes" else { fail("Unchanged.") }
+            let state = await link.state
+            guard ask("\(what)\nFolder: \(folder.path)\nAccount: \(state.account.email) on \(state.server)\nType yes to turn it on: ") == "yes" else { fail("Unchanged.") }
         }
         let host = try await CodeHost(link: link, version: AdastrionHostInfo.version)
         try await host.setGrants(folder.id, appControl: args[3] == "app" ? on : nil, atlasDelegation: args[3] == "atlas" ? on : nil)

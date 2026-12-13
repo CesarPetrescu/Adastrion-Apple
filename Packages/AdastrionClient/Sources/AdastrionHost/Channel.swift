@@ -15,8 +15,12 @@ final class Channel {
     let capabilities: [String]
     var onFrame: (Frame) -> Void = { _ in }
     var onState: (State) -> Void = { _ in }
+    /// Core closed the channel because this device was signed out there.
+    var onRevoked: () -> Void = {}
     /// The sessions the hello lists (SessionHello objects).
     var sessions: () -> [Frame] = { [] }
+    /// Tests: every frame sent goes here instead of to Core.
+    var tap: ((Frame) -> Void)?
 
     private(set) var state = State.offline("Not connected")
     private(set) var agreed: Set<String> = []
@@ -29,6 +33,10 @@ final class Channel {
     /// Frames sent on this connection and handled by Core (its flow frames); windowed frames wait while 48 are in flight.
     private var sent = 0, handled = 0
     private var held: [Frame] = []
+    /// Session pages that did not fit the hello: sent right after hello.ack.
+    private var pages: [[Frame]] = []
+    /// Cookie-free and redirect-refusing, like every device call (CoreLink.configuration).
+    private let urls = URLSession(configuration: CoreLink.configuration(), delegate: NoRedirect(), delegateQueue: nil)
     static let window = 48
 
     init(queue: DispatchQueue, link: CoreLink, version: String, capabilities: [String]) {
@@ -72,16 +80,20 @@ final class Channel {
 
     private func open(_ request: URLRequest, _ mine: Int) {
         guard mine == epoch else { return }
-        let task = URLSession.shared.webSocketTask(with: request)
+        let task = urls.webSocketTask(with: request)
         task.maximumMessageSize = 2 * 1024 * 1024
         self.task = task
         sent = 0; handled = 0; held = []; agreed = []
         task.resume()
         let env: Frame = ["os": CoreLink.environmentKind, "kind": CoreLink.environmentKind,
                           "hostLabel": String(ProcessInfo.processInfo.hostName.prefix(256))]
-        write(["type": "hello", "protocol": Wire.protocolVersion, "minProtocol": Wire.protocolVersion, "capabilities": capabilities,
-               "version": version, "environment": env, "background": [String: Any](), "update": [String: Any](),
-               "sessions": sessions(), "moreSessions": false], negotiated: Wire.protocolVersion)
+        var hello: Frame = ["type": "hello", "protocol": Wire.protocolVersion, "minProtocol": Wire.protocolVersion, "capabilities": capabilities,
+                            "version": version, "environment": env, "background": [String: Any](), "update": [String: Any](),
+                            "sessions": [Frame](), "moreSessions": false]
+        pages = Self.pages(sessions(), first: Wire.maxFrameBytes - ((try? Wire.encode(hello))?.utf8.count ?? 0) - 64)
+        hello["sessions"] = pages.removeFirst()
+        hello["moreSessions"] = !pages.isEmpty
+        write(hello, negotiated: Wire.protocolVersion)
         receive(task, mine)
     }
 
@@ -108,6 +120,8 @@ final class Channel {
         switch frame["type"] as? String {
         case "hello.ack":
             agreed = Set(frame["capabilities"] as? [String] ?? [])
+            for (i, p) in pages.enumerated() { write(["type": "sessions", "index": i + 1, "last": i == pages.count - 1, "sessions": p]) }
+            pages = []
             onlineSince = Date()
             set(.online)
             scheduleRenew()
@@ -129,6 +143,7 @@ final class Channel {
 
     /// Sends a frame. Session traffic (`windowed`) waits for Core's flow window; answers to Core's calls never do.
     func send(_ frame: Frame, windowed: Bool = true) {
+        if let tap { return tap(frame) }
         guard state == .online else { return }
         if windowed && agreed.contains("replication") && (!held.isEmpty || sent - handled >= Self.window) { held.append(frame); return }
         write(frame)
@@ -159,7 +174,10 @@ final class Channel {
         if let since = onlineSince, Date().timeIntervalSince(since) > 30 { attempt = 0 }
         onlineSince = nil
         let hostError = error as? HostError
-        if code == Wire.Close.revoked || hostError?.code == "device_revoked" { return stop("This Mac was signed out of Adastrion.") }
+        if code == Wire.Close.revoked || hostError?.code == "device_revoked" {
+            onRevoked()
+            return stop("This Mac was signed out of Adastrion.")
+        }
         if code == Wire.Close.updateRequired { return stop("Core needs a newer Adastrion host.") }
         if hostError?.code == "sign_in_expired" || hostError?.code == "invalid_device_token" && hostError?.status == 401 && code == nil {
             return stop("The sign-in expired. Sign in again.")
@@ -171,6 +189,19 @@ final class Channel {
         set(.offline(hostError?.message ?? (code.map { "Disconnected (\($0))." } ?? "Disconnected.")))
         let again = epoch
         queue.asyncAfter(deadline: .now() + delay) { if again == self.epoch, self.task == nil, !self.stopped { self.connect() } }
+    }
+
+    /// Sessions in pages that each fit a frame (the first in `first` bytes, the hello's room), at most 256 a page.
+    static func pages(_ sessions: [Frame], first: Int) -> [[Frame]] {
+        var pages: [[Frame]] = [[]]
+        var left = first
+        for s in sessions {
+            let size = ((try? JSONSerialization.data(withJSONObject: s))?.count ?? 0) + 1
+            if size > left || pages[pages.count - 1].count == 256 { pages.append([]); left = Wire.maxFrameBytes - 256 }
+            pages[pages.count - 1].append(s)
+            left -= size
+        }
+        return pages
     }
 
     private var stopped: Bool { if case .stopped = state { return true } else { return false } }
