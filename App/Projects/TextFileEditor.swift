@@ -18,6 +18,10 @@ struct TextFileEditor: View {
     var body: some View {
         VStack(spacing:0) {
             if let problem = activity.problem, !conflict { Text(problem).foregroundStyle(.red).padding(6) }
+            if document?.unprotected == true {
+                Label("This server can't protect a save from a change made just before it. Update the server to close that gap.",systemImage:"exclamationmark.shield")
+                    .font(.caption).foregroundStyle(.orange).padding(6).accessibilityIdentifier("text-unprotected")
+            }
             if document == nil {
                 if activity.problem == nil { ProgressView().frame(maxHeight:.infinity) }
                 else { Button("Retry") { Task { await open() } }.frame(maxHeight:.infinity) }
@@ -53,11 +57,12 @@ struct TextFileEditor: View {
         }
         .alert("Someone else saved this file",isPresented:$conflict) {
             Button("Copy my text") { copyText(text) }
-            Button("Reload, dropping my changes",role:.destructive) { Task { await open() } }
+            Button("Reload the newest version, dropping my changes",role:.destructive) { Task { await open() } }
             Button("Keep editing",role:.cancel) {}
         } message: { Text("Your text was not saved, so their change is kept. Copy your text, reload and apply it again.") }
     }
 
+    /// Swaps in the newest version only once it downloaded; on failure the editor keeps your text.
     private func open() async {
         activity.problem = nil
         do {
@@ -74,7 +79,7 @@ struct TextFileEditor: View {
             do {
                 self.document = try await workspace.api.save(document,text:draft)
                 await saved()
-            } catch let error as CoreError where error.status == 409 {
+            } catch let error as CoreError where error.code == "conflict" {
                 conflict = true
                 throw error
             }

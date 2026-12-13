@@ -15,6 +15,9 @@ final class ProjectWorkTests: XCTestCase {
         XCTAssertEqual(Board.agents(board),"Working: Ada on #3")
         let lane = [item, Record(["id":"b","mode":"write","priority":9]), Record(["id":"c","mode":"read","priority":30])]
         XCTAssertEqual(Board.front(item,in:lane),10)
+        XCTAssertNil(Board.front(item.merging(["priority":12]),in:lane),"already ahead of its lane")
+        XCTAssertNil(Board.front(item,in:[item, Record(["id":"b","mode":"write","priority":100])]),"no legal priority above 100")
+        XCTAssertNil(Board.front(item,in:[item]),"alone in its lane")
         let bump = try BoardAction.front(10).change(for:item)
         XCTAssertEqual(bump.method,"PATCH")
         XCTAssertEqual(bump.body?["expectedRevision"] as? Int,4)

@@ -51,10 +51,13 @@ public enum Board {
         }
     }
 
-    /// Ahead of every other queued item in the same lane (read-only and changing work queue separately).
-    public static func front(_ item: Record, in queued: [Record]) -> Int {
+    /// The priority that puts `item` ahead of every other queued item in its lane (read-only and changing work queue
+    /// separately). Pass the whole Queued column, not a filtered view. nil when it is already ahead, or when the lane's
+    /// top is Core's maximum (100) and no legal priority passes it.
+    public static func front(_ item: Record, in queued: [Record]) -> Int? {
         let lane = queued.filter { $0.id != item.id && $0.text("mode") == item.text("mode") }.compactMap { $0.number("priority") }
-        return (lane.max() ?? item.number("priority") ?? 0) + 1
+        guard let top = lane.max(), (item.number("priority") ?? 0) <= top, top < 100 else { return nil }
+        return top + 1
     }
 }
 

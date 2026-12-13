@@ -23,7 +23,9 @@ struct BoardView: View {
             } else if !status.fields.isEmpty && !status.flag("work") {
                 ContentUnavailableView("Agents are off",systemImage:"rectangle.split.3x1",description:Text("The Board fills once an admin turns on agents in group chats."))
             } else if let board {
-                let sections = Board.sections(board).map { ($0.id,$0.title,$0.items.filter(shown)) }
+                let all = Board.sections(board)
+                let sections = all.map { ($0.id,$0.title,$0.items.filter(shown)) }
+                let queue = all.first { $0.id == "queued" }?.items ?? []
                 Section {
                     if !Board.agents(board).isEmpty { Label(Board.agents(board),systemImage:"sparkles").font(.callout) }
                     filters(Board.sections(board).flatMap { $0.items })
@@ -37,7 +39,7 @@ struct BoardView: View {
                     Section("\(section.1) · \(section.2.count)") {
                         if section.2.isEmpty { Text("Nothing here.").font(.caption).foregroundStyle(.secondary) }
                         ForEach(section.0 == "done" ? Array(section.2.prefix(20)) : section.2) { item in
-                            card(item,column:section.0,queued:section.2)
+                            card(item,column:section.0,queued:queue)
                         }
                     }
                 }
@@ -97,9 +99,10 @@ struct BoardView: View {
                     Text(details(item)).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("work-" + item.id)
-            if column == "queued", item.object("can").flag("bump"), queued.first?.id != item.id {
+            // the whole lane, not the filtered rows, so a hidden item ahead still counts
+            if column == "queued", item.object("can").flag("bump"), let priority = Board.front(item,in:queued) {
                 Button("Move #\(item.number("number") ?? 0) to the front",systemImage:"arrow.up") {
-                    send(.front(Board.front(item,in:queued)),item)
+                    send(.front(priority),item)
                 }.labelStyle(.iconOnly).buttonStyle(.borderless)
             }
         }
@@ -145,6 +148,8 @@ struct WorkItemView: View {
     @State private var answer = ""
     @State private var activity = ScreenActivity()
     @State private var events: [Record] = []
+    /// The item as it was when Stop was tapped: confirming sends that record's revision.
+    @State private var stopping: Record?
     private var can: Record { item.object("can") }
     private var mine: Bool { item.text("requesterId") == workspace.account.id }
 
@@ -168,7 +173,9 @@ struct WorkItemView: View {
                 Section("Controls") {
                     ForEach(controls.indices,id:\.self) { index in
                         let control = controls[index]
-                        Button(control.0,role:control.2) { send(control.1) }
+                        Button(control.0,role:control.2) {
+                            if case .stop = control.1 { stopping = item } else { send(control.1) }
+                        }
                     }
                 }
             }
@@ -187,6 +194,11 @@ struct WorkItemView: View {
         .navigationTitle("#\(item.number("number") ?? 0)")
         .toolbar { Button("Done") { dismiss() } }
         .task { await reload() }
+        .confirmationDialog("Stop #\(stopping?.number("number") ?? 0) \(stopping?.text("title","Task") ?? "")?",
+                            isPresented:Binding(get:{ stopping != nil },set:{ if !$0 { stopping = nil } }),
+                            titleVisibility:.visible,presenting:stopping) { target in
+            Button("Stop this work",role:.destructive) { send(.stop,target) }
+        } message: { _ in Text("The agent stops now and this work ends.") }
     }
 
     @ViewBuilder private var decision: some View {
@@ -219,9 +231,9 @@ struct WorkItemView: View {
         return list
     }
 
-    private func send(_ action: BoardAction) {
+    private func send(_ action: BoardAction, _ target: Record? = nil) {
         activity.run {
-            let reply = try await action.change(for:item).send(using:workspace.api)
+            let reply = try await action.change(for:target ?? item).send(using:workspace.api)
             answer = ""
             if !reply.object("item").id.isEmpty { item = reply.object("item") }
             await reload()
