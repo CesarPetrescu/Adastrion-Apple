@@ -18,7 +18,7 @@ struct CoordinatorView: View {
     @State private var tools: Record?
     @State private var activity = Activity()
     private var chat: Record? {
-        workspace.chats.first { $0.text("projectId") == project.id && !$0.text("rootChatId").isEmpty && $0.coordinator }
+        workspace.chats.first { $0.text("projectId") == project.id && $0.coordinator }
     }
 
     var body: some View {
