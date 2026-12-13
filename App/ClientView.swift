@@ -130,6 +130,7 @@ struct ClientView: View {
                     }
                 }
             }
+            .environment(\.closeSheet) { sheet = nil; column = .detail }
             #if os(macOS)
             .frame(width: 540, height: 525)
             #endif

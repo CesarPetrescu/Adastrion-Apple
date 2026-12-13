@@ -6,6 +6,8 @@ public struct Post: Identifiable {
     public var role: String
     public var text: String
     public var photos: [String]
+    /// Generated UI specs (show_ui arguments) in this message.
+    public var visuals: [Record]
     public var tool: String
     public var failed: Bool
 
@@ -20,6 +22,8 @@ public struct Post: Identifiable {
             let source = block.text("url", block.text("data"))
             return source.isEmpty ? nil : source
         }
+        visuals = blocks.filter { $0.text("type") == "toolCall" && $0.text("name") == "show_ui" }
+            .map { $0.object("arguments") }.filter { !$0.records("blocks").isEmpty }
         let plain = blocks.compactMap { part -> String? in
             switch part.text("type") {
             case "text": return part.text("text")

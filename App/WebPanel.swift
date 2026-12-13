@@ -134,8 +134,10 @@ struct ToolsView: View {
             Section("Work") {
                 link("Research","magnifyingglass",.research).accessibilityIdentifier("tools-research")
                 link("Schedules and automations","calendar",.schedules)
-                link("Projects and group chats","person.3",.projects)
-                link("File history and sharing","folder",.files)
+                NavigationLink { ProjectsView(workspace:workspace) } label: { Label("Projects and group chats",systemImage:"person.3") }
+                NavigationLink { LibraryView(workspace:workspace,place:LibraryLocation(),title:"My files") } label: {
+                    Label("File history and sharing",systemImage:"folder")
+                }
                 if workspace.codeEnabled {
                     link("Computer settings","desktopcomputer",.code)
                     link("Code permissions","hand.raised",.permissions)

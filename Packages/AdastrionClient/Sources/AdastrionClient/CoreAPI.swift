@@ -112,7 +112,7 @@ public final class CoreAPI {
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw CoreError("No HTTP response.") }
         guard (200..<300).contains(http.statusCode) else {
@@ -191,7 +191,7 @@ public final class CoreAPI {
         return name
     }
 
-    private func multipart(_ file: DraftFile, path: String, query: [String:String]) async throws -> Record {
+    func multipart(_ file: DraftFile, path: String, query: [String:String]) async throws -> Record {
         var req = try request(path, query: query)
         let boundary = UUID().uuidString
         let name = file.name.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\"/\\"))).joined(separator: "_")

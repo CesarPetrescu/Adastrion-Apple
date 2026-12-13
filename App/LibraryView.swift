@@ -78,9 +78,9 @@ struct LibraryView: View {
                                     LibraryView(workspace:workspace,place:LibraryLocation(project:place.project,parent:entry.id),title:entry.text("name"))
                                 } label: { Label(entry.text("name"),systemImage:"folder") }
                             } else {
-                                Button { download(entry) } label: {
-                                    Label(entry.text("name"),systemImage:"doc")
-                                }.buttonStyle(.borderless).accessibilityIdentifier("export-" + entry.id)
+                                NavigationLink {
+                                    LibraryFileView(workspace:workspace,place:place,entry:entry) { await load() }
+                                } label: { Label(entry.text("name"),systemImage:"doc") }.accessibilityIdentifier("export-" + entry.id)
                                 Spacer()
                             }
                             Menu {
