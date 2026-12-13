@@ -12,7 +12,7 @@ struct TeamView: View {
     @State private var loading = true
     @State private var problem: String?
     @State private var page: ServerPage?
-    @State private var panel = 0
+    @State var panel = 0
 
     var body: some View {
         List {

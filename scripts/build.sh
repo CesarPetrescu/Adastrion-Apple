@@ -14,12 +14,31 @@ case "$1" in
         test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
         test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Info.plist")" = adastrion-code
         test -n "$(plutil -extract NSCameraUsageDescription raw "$app/Info.plist")"
+        test "$(plutil -extract BGTaskSchedulerPermittedIdentifiers.0 raw "$app/Info.plist")" = com.adastrion.code.alerts
+        test "$(plutil -extract UIBackgroundModes.0 raw "$app/Info.plist")" = fetch
+        test "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw "$app/Info.plist")" = public.data
+        # iloader signs the extension with the app's own profile and entitlements, rewrites its ID to
+        # <app ID>.share and registers group.<app ID>, which both derive at run time. Ship no profile
+        # or signature, so that one profile is the only source of entitlements for both bundles.
+        share="$app/PlugIns/AdastrionShare.appex"
+        id="$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"
+        test -x "$share/AdastrionShare"
+        test "$(plutil -extract CFBundleIdentifier raw "$share/Info.plist")" = "$id.share"
+        test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$share/Info.plist")" = com.apple.share-services
+        test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$share/Info.plist")" = AdastrionShare.ShareViewController
+        for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract $key raw "$share/Info.plist")" = "$(plutil -extract $key raw "$app/Info.plist")"
+        done
+        for bundle in "$app" "$share"; do
+            test ! -e "$bundle/embedded.mobileprovision" && test ! -e "$bundle/_CodeSignature"
+        done
         stage="$(mktemp -d)"
         trap 'rm -rf "$stage"' EXIT
         mkdir "$stage/Payload"
         ditto "$app" "$stage/Payload/AdastrionCode.app"
         (cd "$stage" && zip -qr AdastrionCode-unsigned.ipa Payload)
         mv "$stage/AdastrionCode-unsigned.ipa" build/packages/
+        unzip -l build/packages/AdastrionCode-unsigned.ipa Payload/AdastrionCode.app/PlugIns/AdastrionShare.appex/AdastrionShare > /dev/null
         ;;
     mac)
         xcodebuild "${project[@]}" -configuration Release -destination 'platform=macOS,arch=arm64' \
@@ -28,6 +47,7 @@ case "$1" in
         test -x "$app/Contents/MacOS/AdastrionCode"
         test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist")" = adastrion-code
         lipo "$app/Contents/MacOS/AdastrionCode" -verify_arch arm64 x86_64
+        test ! -e "$app/Contents/PlugIns"
         codesign --verify --deep --strict "$app"
         codesign -d --entitlements - --xml "$app" > build/entitlements.plist
         # The Mac app hosts Code work (Pi, git and the person's tools in folders they add): it runs outside the App Sandbox.

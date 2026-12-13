@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
+import UserNotifications
 import AdastrionClient
 
 @main
@@ -9,6 +10,7 @@ struct AdastrionCodeApp: App {
     #if os(macOS)
     @NSApplicationDelegateAdaptor(ThisMacAppDelegate.self) private var thisMac
     #endif
+    init() { UNUserNotificationCenter.current().delegate = Handoff.shared }
     var body: some Scene {
         #if os(macOS)
         Window("Adastrion Code", id: "main") {
@@ -23,6 +25,7 @@ struct AdastrionCodeApp: App {
         MenuBarExtra { ThisMacMenu() } label: { ThisMacMenuIcon() }
         #else
         WindowGroup { AccountView().tint(.indigo).preferredColorScheme(scheme) }
+            .backgroundTask(.appRefresh(BackgroundAlerts.task)) { await BackgroundAlerts.refresh() }
         #endif
     }
 }

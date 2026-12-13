@@ -11,6 +11,7 @@
 				TargetAttributes = {
 					AC0000000000000000000006 = {CreatedOnToolsVersion = 16.0; };
 					AC0000000000000000000007 = {CreatedOnToolsVersion = 16.0; TestTargetID = AC0000000000000000000006; };
+					AC00000000000000000000A3 = {CreatedOnToolsVersion = 16.0; };
 				};
 			};
 			buildConfigurationList = AC0000000000000000000028;
@@ -23,19 +24,19 @@
 			productRefGroup = AC0000000000000000000005;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (AC0000000000000000000006, AC0000000000000000000007);
+			targets = (AC0000000000000000000006, AC0000000000000000000007, AC00000000000000000000A3);
 		};
-		AC0000000000000000000002 = {isa = PBXGroup; children = (AC0000000000000000000003, AC0000000000000000000004, AC0000000000000000000005); sourceTree = "<group>"; };
+		AC0000000000000000000002 = {isa = PBXGroup; children = (AC0000000000000000000003, AC00000000000000000000A1, AC0000000000000000000004, AC0000000000000000000005); sourceTree = "<group>"; };
 		AC0000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AC00000000000000000000F1); path = App; sourceTree = "<group>"; };
 		AC00000000000000000000F1 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = AC0000000000000000000006; };
 		AC0000000000000000000004 = {isa = PBXGroup; children = (AC000000000000000000000D); path = Tests; sourceTree = "<group>"; };
-		AC0000000000000000000005 = {isa = PBXGroup; children = (AC0000000000000000000008, AC0000000000000000000009); name = Products; sourceTree = "<group>"; };
+		AC0000000000000000000005 = {isa = PBXGroup; children = (AC0000000000000000000008, AC0000000000000000000009, AC00000000000000000000A9); name = Products; sourceTree = "<group>"; };
 		AC0000000000000000000006 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = AC0000000000000000000029;
-			buildPhases = (AC000000000000000000001B, AC000000000000000000001C, AC000000000000000000001D);
+			buildPhases = (AC000000000000000000001B, AC000000000000000000001C, AC000000000000000000001D, AC00000000000000000000AC);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (AC00000000000000000000AD);
 			fileSystemSynchronizedGroups = (AC0000000000000000000003);
 			name = AdastrionCode;
 			packageProductDependencies = (AC000000000000000000000E);
@@ -194,6 +195,71 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_TARGET_NAME = AdastrionCode;
+			};
+			name = Release;
+		};
+		AC00000000000000000000A1 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AC00000000000000000000A2); path = Share; sourceTree = "<group>"; };
+		AC00000000000000000000A2 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = AC00000000000000000000A3; };
+		AC00000000000000000000A3 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC00000000000000000000A4;
+			buildPhases = (AC00000000000000000000A5, AC00000000000000000000A6, AC00000000000000000000A7);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (AC00000000000000000000A1);
+			name = AdastrionShare;
+			packageProductDependencies = (AC00000000000000000000A8);
+			productName = AdastrionShare;
+			productReference = AC00000000000000000000A9;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AC00000000000000000000A5 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC00000000000000000000A6 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC00000000000000000000AA); runOnlyForDeploymentPostprocessing = 0; };
+		AC00000000000000000000A7 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC00000000000000000000A8 = {isa = XCSwiftPackageProductDependency; package = AC000000000000000000000F; productName = AdastrionClient; };
+		AC00000000000000000000A9 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AdastrionShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC00000000000000000000AA = {isa = PBXBuildFile; productRef = AC00000000000000000000A8; };
+		AC00000000000000000000AB = {isa = PBXBuildFile; fileRef = AC00000000000000000000A9; platformFilters = (ios, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AC00000000000000000000AC = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (AC00000000000000000000AB); name = "Embed Foundation Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+		AC00000000000000000000AD = {isa = PBXTargetDependency; platformFilters = (ios, ); target = AC00000000000000000000A3; targetProxy = AC00000000000000000000AE; };
+		AC00000000000000000000AE = {isa = PBXContainerItemProxy; containerPortal = AC0000000000000000000001; proxyType = 1; remoteGlobalIDString = AC00000000000000000000A3; remoteInfo = AdastrionShare; };
+		AC00000000000000000000A4 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC00000000000000000000AF, AC00000000000000000000B0);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC00000000000000000000AF = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.3.0;
+				INFOPLIST_FILE = Share/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Adastrion Code";
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			};
+			name = Debug;
+		};
+		AC00000000000000000000B0 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.3.0;
+				INFOPLIST_FILE = Share/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Adastrion Code";
+				PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.demo.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 			};
 			name = Release;
 		};

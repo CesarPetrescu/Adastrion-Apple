@@ -89,6 +89,22 @@ final class AdastrionCodeUITests: XCTestCase {
     }
     #endif
 
+    /// A share-sheet drop for the sample chat becomes its draft, with the file attached and nothing sent.
+    @MainActor func testSharedItemBecomesDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace","--test-share"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Remove Route.txt"].waitForExistence(timeout:20))
+        let inputs = app.textViews.allElementsBoundByIndex + app.textFields.allElementsBoundByIndex
+        XCTAssertTrue(inputs.contains { ($0.value as? String)?.contains("example.com/trail") == true })
+        XCTAssertFalse(app.staticTexts["Sending…"].exists)
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = "Shared item as draft"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
     @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
     @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
     @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }

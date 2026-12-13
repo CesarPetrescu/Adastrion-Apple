@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import AdastrionClient
+
+/// Adastrion Code in the share sheet. It copies what was shared into the App Group with a destination,
+/// and the app turns it into a composer draft. No network here, and nothing is ever sent.
+final class ShareViewController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let ids = ShareBox.groups(bundleID:Bundle.main.bundleIdentifier ?? "",info:Bundle.main.infoDictionary ?? [:])
+        let box = ids.lazy.compactMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:$0) }.first
+            .map { ShareBox(root:$0.appendingPathComponent("Shared",isDirectory:true)) }
+        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
+        let host = UIHostingController(rootView:SharePicker(box:box,providers:providers) { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems:nil,completionHandler:nil)
+        })
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent:self)
+    }
+}
+
+/// Copies one shared file, refusing what the app would refuse anyway.
+private func copyShared(_ source: URL, to target: URL) throws {
+    let size = try source.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+    guard size <= 20 * 1024 * 1024 else { throw CoreError("Share files up to 20 MB.") }
+    try FileManager.default.copyItem(at:source,to:target)
+}
+
+private struct SharePicker: View {
+    let box: ShareBox?
+    let providers: [NSItemProvider]
+    let close: () -> Void
+    @State private var drop = SharedDrop()
+    @State private var targets: [ShareTarget] = []
+    @State private var choice = ""
+    @State private var loading = true
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if box == nil {
+                    Text("This copy of Adastrion Code was signed without an App Group, so it can’t take shares. Use Open in Adastrion Code for files, or copy and paste.")
+                } else {
+                    Section("Sharing") {
+                        if loading { ProgressView() }
+                        if !drop.text.isEmpty { Text(drop.text).lineLimit(4) }
+                        ForEach(drop.files,id:\.self) { Label(URL(fileURLWithPath:$0).lastPathComponent,systemImage:"doc") }
+                        if let problem { Text(problem).foregroundStyle(.red) }
+                    }
+                    Section {
+                        Picker("Add as a draft to",selection:$choice) {
+                            Text("New chat").tag("")
+                            ForEach(targets) { target in
+                                Text(target.project ? "New chat in \(target.title)" : target.title)
+                                    .tag((target.project ? "project:" : "chat:") + target.id)
+                            }
+                        }.pickerStyle(.inline)
+                    } footer: {
+                        Text("Nothing is sent. Open Adastrion Code to review the draft.")
+                    }
+                }
+            }
+            .navigationTitle("Adastrion Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button("Cancel") { box?.remove(drop); close() }
+                }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Add") { save() }.disabled(loading || box == nil || (drop.text.isEmpty && drop.files.isEmpty))
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        defer { loading = false }
+        guard let box else { return }
+        targets = box.targets
+        var lines: [String] = []
+        for provider in providers {
+            let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+            do {
+                if let type = types.first(where: { $0.conforms(to:.url) }) {
+                    guard let url = try await provider.loadItem(forTypeIdentifier:type.identifier) as? URL else { continue }
+                    if url.isFileURL { try add(url) } else { lines.append(url.absoluteString) }
+                } else if provider.suggestedName == nil, let type = types.first(where: { $0.conforms(to:.plainText) }) {
+                    let item = try await provider.loadItem(forTypeIdentifier:type.identifier)
+                    if let text = item as? String { lines.append(text) }
+                    else if let data = item as? Data { lines.append(String(decoding:data,as:UTF8.self)) }
+                    else if let url = item as? URL, url.isFileURL { try add(url) }
+                } else if let type = types.first(where: { $0.conforms(to:.data) }) {
+                    try await copy(provider,type,into:box)
+                }
+            } catch { problem = error.localizedDescription }
+        }
+        drop.text = lines.joined(separator:"\n")
+    }
+
+    private func add(_ url: URL) throws {
+        guard let box else { return }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let slot = try box.slot(for:drop,named:url.lastPathComponent)
+        try copyShared(url,to:slot.url)
+        drop.files.append(slot.path)
+    }
+
+    private func copy(_ provider: NSItemProvider, _ type: UTType, into box: ShareBox) async throws {
+        var name = provider.suggestedName ?? "Shared file"
+        if URL(fileURLWithPath:name).pathExtension.isEmpty, let ext = type.preferredFilenameExtension { name += "." + ext }
+        let slot = try box.slot(for:drop,named:name)
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void,Error>) in
+            _ = provider.loadFileRepresentation(forTypeIdentifier:type.identifier) { url, error in
+                do {
+                    guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
+                    try copyShared(url,to:slot.url)
+                    done.resume()
+                } catch { done.resume(throwing:error) }
+            }
+        }
+        drop.files.append(slot.path)
+    }
+
+    private func save() {
+        guard let box else { return }
+        if choice.hasPrefix("chat:") { drop.chat = String(choice.dropFirst(5)) }
+        if choice.hasPrefix("project:") { drop.project = String(choice.dropFirst(8)) }
+        do {
+            try box.finish(drop)
+            close()
+        } catch { problem = error.localizedDescription }
+    }
+}
