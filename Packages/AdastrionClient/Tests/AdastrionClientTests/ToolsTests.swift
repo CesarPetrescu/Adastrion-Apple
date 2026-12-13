@@ -94,6 +94,21 @@ final class ToolsTests: XCTestCase {
         XCTAssertNoThrow(try oauth.change(editing:moved))
     }
 
+    func testMcpAddressIsComparedByBytesLikeCore() throws {
+        // the same text composed and decomposed: equal to Swift's ==, a different address to Core
+        let saved = Record(["id":id,"name":"Café","url":"https://mcp.example.invalid/caf\u{E9}","auth":"token","hasSecret":true,"hasHeaders":true])
+        var edit = McpDraft(saved)
+        edit.url = "https://mcp.example.invalid/cafe\u{301}"
+        XCTAssertEqual(edit.url, saved.text("url"))
+        XCTAssertFalse(edit.sameAddress(saved))
+        XCTAssertTrue(edit.keeps(saved) == (false,false))
+        edit.token = "new"
+        XCTAssertThrowsError(try edit.change(editing:saved))
+        edit.url = " https://mcp.example.invalid/caf\u{E9} "
+        XCTAssertTrue(edit.sameAddress(saved))
+        XCTAssertNil(try edit.change(editing:saved).body?["headers"])
+    }
+
     func testOAuthCallbackIsFinishedBySignedInSession() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [OAuthServer.self]

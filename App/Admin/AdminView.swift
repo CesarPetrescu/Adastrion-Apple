@@ -2,10 +2,18 @@
 import SwiftUI
 import AdastrionClient
 
+/// The generation of account reads: each read takes the next one, and only the newest may apply its answer.
+/// ponytail: one counter for every workspace; a stray bump only drops a read.
+@MainActor private var accountReads = 0
+
 extension Workspace {
-    /// The account as the server knows it now, so a role changed in another session shows here.
+    /// The account as the server knows it now, so a role changed in another session shows here. A newer read, or any change
+    /// to the account while this one was in flight (a saved profile, a lost role), makes its answer stale: it is dropped.
     func refreshAccount() async {
-        guard let user = try? await api.call("/api/auth/me").object("user"), user.id == account.id else { return }
+        accountReads += 1
+        let generation = accountReads, before = account
+        guard let user = try? await api.call("/api/auth/me").object("user"), generation == accountReads, user.id == account.id,
+              NSDictionary(dictionary: account.fields).isEqual(to: before.fields) else { return }
         account = user
     }
 

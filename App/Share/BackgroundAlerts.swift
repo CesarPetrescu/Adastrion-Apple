@@ -65,12 +65,13 @@ import BackgroundTasks
 
     static func check(post: Bool) async { await serially { await run(post:post) } }
 
-    /// The app leaves the screen: what its chat list showed counts as seen. A request here could take in a
-    /// reply that arrived after the owner looked, and that reply would then never alert.
-    static func baseline(_ chats: [Record]) async {
+    /// The app leaves the screen: what `owner`'s chat list showed counts as seen. It only adds, so a list that
+    /// hadn't loaded yet forgets nothing. A request here could take in a reply that arrived after the owner looked,
+    /// and that reply would then never alert.
+    static func baseline(_ chats: [Record], from owner: SignIn) async {
         await serially {
-            guard var record = ledger, record.owner == Handoff.owner else { return }
-            _ = record.review(chats:chats,inbox:nil)
+            guard var record = ledger, record.owner == owner, Handoff.owner == owner else { return }
+            record.saw(chats:chats)
             ledger = record
         }
     }
@@ -94,20 +95,30 @@ import BackgroundTasks
                 SignIn(origin:saved.origin,account:owner.account,client:saved.client) == owner,
                 let cold = try? CoreAPI(origin:Origin(saved.origin),cookie:saved.token) { api = cold; token = saved.token }
         else { return }
-        let chats: [Record]
-        do { chats = try await api.call("/api/chats",query:["include":"device"]).records("chats") }
-        catch {
-            if (error as? CoreError)?.status == 401, current() { expire(error,token:token) }
+        /// Nil when it fails, except for a 401, which ends the session.
+        func read(_ path: String, _ query: [String:String], _ key: String) async throws -> [Record]? {
+            do { return try await api.call(path,query:query).records(key) }
+            catch let error as CoreError where error.status == 401 { throw error }
+            catch { return nil }
+        }
+        // ponytail: the device clock dates the list against the server's question times; a skew of a few seconds
+        // can alert a question twice, or once for two asked right at the read.
+        let started = Date()
+        let chats: [Record]?, agents: [Record]?
+        var inbox: [Record]?
+        do {
+            chats = try await read("/api/chats",["include":"device"],"chats")
+            agents = try await read("/api/agents",[:],"agents")
+            // Without the coworker list the mutes are unknown, so the Inbox waits for the next check.
+            if agents != nil { inbox = try await read("/api/attention",["include":"device,rooms,memories,check_ins,watches,routines,actions"],"items") }
+        } catch {
+            if current() { expire(error,token:token) }
             return
         }
-        // Without the coworker list the mutes are unknown, so the Inbox waits for the next check.
-        let agents = try? await api.call("/api/agents").records("agents")
-        var inbox: [Record]?
-        if agents != nil { inbox = try? await api.call("/api/attention",query:["include":"device,rooms,memories,check_ins,watches,routines,actions"]).records("items") }
-        let silenced = Set((agents ?? []).filter { $0.flag("muted") || $0.text("state") == "archived" }.map(\.id))
-        guard current() else { return }
+        guard let chats, current() else { return }
+        let silenced = agents.map { Set($0.filter { $0.flag("muted") || $0.text("state") == "archived" }.map(\.id)) }
         var next = record
-        let alerts = next.review(chats:chats,inbox:inbox,silenced:silenced)
+        let alerts = next.review(chats:chats,inbox:inbox,silenced:silenced,at:started)
         ledger = next
         guard post else { return }
         let center = UNUserNotificationCenter.current()
@@ -135,7 +146,7 @@ import BackgroundTasks
         if let workspace { workspace.report(error); return }
         guard let token, (try? Vault.read())?.token == token else { return }
         Vault.clear()
-        Handoff.signOut()
+        Handoff.signOut(expired:true)
     }
 }
 

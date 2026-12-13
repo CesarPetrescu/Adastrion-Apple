@@ -117,7 +117,7 @@ final class Account {
         } catch {
             if (error as? CoreError)?.status == 401 {
                 Vault.clear()
-                Handoff.signOut()
+                Handoff.signOut(expired: true)
                 message = error.localizedDescription
             } else { stalled = error.localizedDescription }
         }
@@ -174,7 +174,7 @@ final class Account {
         Self.generation += 1
         old.retire()
         workspace = nil
-        Handoff.signOut()
+        Handoff.signOut(expired: expired)
         Vault.clear()
         if expired {
             old.close()

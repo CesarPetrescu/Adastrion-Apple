@@ -246,16 +246,20 @@ struct TaskPage: View {
 
     private func load() async {
         do {
-            let next = try await workspace.api.call("/api/agent-tasks/\(id)")
+            var next = try await workspace.api.call("/api/agent-tasks/\(id)")
             guard next.object("task").id == id else { throw CoreError("This task is not available.") }
             // every page through the task's newest event, then the task and its events shown together
             let list = try await workspace.api.taskEvents(id)
+            // events ran ahead of the task (a result landed meanwhile): read the task again so its result shows with them
+            if (list.last?.number("seq") ?? 0) > (next.object("task").number("lastSeq") ?? 0) {
+                let again = try await workspace.api.call("/api/agent-tasks/\(id)")
+                if again.object("task").id == id { next = again }
+            }
             detail = next
             events = list
             problem = nil
-            // seen: only as far as the events this page now shows
-            if let shown = list.last?.number("seq"), shown > (next.object("task").number("seenSeq") ?? 0) {
-                _ = try? await workspace.api.call("/api/agent-tasks/\(id)/seen","POST",["seq":shown])
+            if let seq = TaskRead.seen(task:next.object("task"),events:list) {
+                _ = try? await workspace.api.call("/api/agent-tasks/\(id)/seen","POST",["seq":seq])
             }
         } catch { problem = error.localizedDescription }
     }
@@ -306,7 +310,8 @@ struct ConsentCard: View {
     @State private var asking: (decision: Decision, package: ConsentPackage)?
     private var device: Bool { task.text("destination") == "device_code" }
     private var held: Bool { package.message != nil }
-    private var project: String { workspace.projects.first { $0.id == task.text("projectId") }?.text("name") ?? "the project" }
+    private var projectName: String? { workspace.projects.first { $0.id == task.text("projectId") }?.text("name") }
+    private var project: String { projectName ?? "the project" }
     private var deviceName: String? { workspace.devices.first { $0.id == task.object("target").text("deviceId") }?.text("name") }
     private var folderName: String? { workspace.folders.first { $0.id == task.object("target").text("workspaceId") }?.text("name") }
     private var computer: String { deviceName ?? "the computer" }
@@ -342,7 +347,9 @@ struct ConsentCard: View {
             } else {
                 Button(device ? "Allow this task once" : "Send this task") { decide(.allow,package) }.accessibilityIdentifier("consent-allow")
                 if Decision.alwaysProject(revision:0).offered(for:task,package:package) {
-                    Button("Always allow for this project") { asking = (.alwaysProject(revision:0),package) }
+                    // a standing permission names its project, and its confirmation holds the rule's revision read before it
+                    Button("Always allow for \(project)…") { prepareAlways(package) }.disabled(projectName == nil)
+                    if projectName == nil { Text("This project isn’t known here yet, so it can’t be remembered. Send once, or pull to reload.").font(.caption) }
                 }
                 if Decision.allowProjects.offered(for:task,package:package) {
                     // a standing permission names its computer and folder: never "the computer"
@@ -358,7 +365,7 @@ struct ConsentCard: View {
         .confirmationDialog(asking.map { words($0.decision,$0.package).title } ?? "",isPresented:Binding(get:{asking != nil},set:{ if !$0 { asking = nil } }),
                             titleVisibility:.visible,presenting:asking) { ask in
             if ask.decision == .decline { Button("Decline and cancel task",role:.destructive) { decide(.decline,ask.package) } }
-            else { Button("Always allow") { if ask.decision == .allowProjects { decide(.allowProjects,ask.package) } else { alwaysProject(ask.package) } } }
+            else { Button("Always allow") { decide(ask.decision,ask.package) } }
             Button("Cancel",role:.cancel) {}
         } message: { ask in Text(words(ask.decision,ask.package).message) }
     }
@@ -389,14 +396,15 @@ struct ConsentCard: View {
         }
     }
 
-    private func alwaysProject(_ package: ConsentPackage) {
+    /// Reads the person's personal_share rule for this project (0: none yet, or unread: the server checks it, as on the web),
+    /// then asks to confirm that exact revision.
+    private func prepareAlways(_ package: ConsentPackage) {
         busy = true
         Task {
-            // the person's personal_share rule for this project, at the revision the server holds (0: none yet)
+            defer { busy = false }
             let rules = (try? await workspace.api.call("/api/reach/projects/\(task.text("projectId"))").records("rules")) ?? []
             let revision = rules.first { $0.text("capability") == "personal_share" && $0.text("level") == "project" }?.number("revision") ?? 0
-            busy = false
-            decide(.alwaysProject(revision:revision),package)
+            asking = (.alwaysProject(revision:revision),package)
         }
     }
 }
