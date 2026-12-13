@@ -142,19 +142,12 @@ struct HandoffRoutes: ViewModifier {
 
     private enum Destination { case chat(Record), inbox }
     private struct Stuck { let drop: SharedDrop; let message: String }
-    /// A drop kept on disk: `message` asks the owner what to do, nil waits silently.
-    private struct Kept: Error { let message: String? }
-
-    /// A prompt is on its way in this chat: a share into it waits, so the draft never mixes with the prompt in flight.
-    // ponytail: keeps the drop until delivery settles; swap for Workspace's share queue once it has one.
-    private func delivering(_ id: String) -> Bool {
-        workspace.sending.contains(id) || workspace.outbox.pending[id].map { $0 == workspace.drafts[id]?.key } == true
-    }
+    /// A drop kept on disk: `message` asks the owner what to do.
+    private struct Kept: Error { let message: String }
 
     func body(content: Content) -> some View {
         content
-            // A settled delivery retries what waited for it.
-            .task(id:[phase == .active ? "on" : "off",String(Handoff.shared.arrivals),"\(workspace.sending.count)/\(workspace.outbox.pending.count)"]) {
+            .task(id:[phase == .active ? "on" : "off",String(Handoff.shared.arrivals)]) {
                 Handoff.attach(workspace)
                 guard phase == .active else { return }
                 let previous = Handoff.shared.imports
@@ -236,7 +229,6 @@ struct HandoffRoutes: ViewModifier {
             catch {
                 guard Handoff.owner == owner else { return }
                 let status = (error as? CoreError)?.status ?? 0
-                if let kept = error as? Kept, kept.message == nil { continue }
                 // A refused destination or file asks; a lost connection, a busy server or an expired session
                 // (which signs out) leaves the drop for the next try.
                 if error is Kept || (400..<500).contains(status) && ![401,408,429].contains(status) {
@@ -280,11 +272,9 @@ struct HandoffRoutes: ViewModifier {
             catch { left.append(path); problem = error.localizedDescription }
         }
         guard Handoff.owner == owner else { throw CancellationError() }
-        if delivering(chat.id) { throw Kept(message:nil) }
-        workspace.edit(chat) { draft in
-            if !drop.text.isEmpty { draft.text += (draft.text.isEmpty ? "" : "\n\n") + drop.text }
-            draft.files += files
-        }
+        // While a prompt is on its way in this chat, this waits beside its draft and becomes the next draft,
+        // so the posted body and its client id never change.
+        workspace.queueDraft(chat,text:drop.text,files:files)
         go(.chat(chat))
         guard let problem else { Handoff.finished(drop); return }
         drop.text = ""
