@@ -8,7 +8,8 @@ import AppKit
 #endif
 
 /// What reaches the app from outside: share-sheet drops, files opened in the app and alert taps.
-/// All of it belongs to one sign-in (`owner`); signing out or a session that expired clears it.
+/// All of it belongs to one account. Signing out clears it; a session that expired keeps pending shares
+/// for that account's next sign-in.
 @MainActor @Observable
 final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Handoff()
@@ -29,6 +30,10 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
 
     /// The sign-in that shares, the share sheet's list, alerts and alert taps belong to. Nil while signed out.
     private(set) static var owner: SignIn?
+    /// Rises at each sign-out, so a file still being copied for the session before lands nowhere.
+    private(set) static var generation = 0
+    /// A new chat made for a drop whose manifest could not record it: the drop waits until it can, rather than make another.
+    static var unsaved: [UUID: SharedDrop] = [:]
     private static let ownerKey = "handoff-owner"
     private static let importedKey = "handoff-imported"
 
@@ -50,11 +55,12 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
         SignIn(origin:workspace.api.origin.url.absoluteString,account:workspace.account.id,client:workspace.controller.id)
     }
 
-    /// Before a workspace shows. A different sign-in than the last one first clears what that one left.
+    /// Before a workspace shows. Another account first clears what the last one left; the same account signing
+    /// in again, after its session expired or from build 7, keeps its pending shares.
     static func attach(_ workspace: Workspace) {
         let next = signIn(of:workspace)
         if owner != next {
-            if let saved = UserDefaults.standard.string(forKey:ownerKey), saved != next.key { signOut() }
+            if let saved = UserDefaults.standard.string(forKey:ownerKey), saved != next.key { signOut(expired:next.sameAccount(saved)) }
             UserDefaults.standard.set(next.key,forKey:ownerKey)
             owner = next
             // The share sheet takes shares only for the account it can name.
@@ -63,14 +69,19 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
         BackgroundAlerts.workspace = workspace
     }
 
-    /// Sign-out or an expired session: alerts, taps, pending shares and the share sheet's list go.
-    static func signOut() {
+    /// Sign-out: alerts, taps, the share sheet's list, pending shares and files being copied go. An expired
+    /// session (`expired`) keeps pending shares on disk, for this account only: another account's sign-in clears them.
+    static func signOut(expired: Bool = false) {
         owner = nil
         shared.route = nil
-        UserDefaults.standard.removeObject(forKey:ownerKey)
-        UserDefaults.standard.removeObject(forKey:importedKey)
         BackgroundAlerts.workspace = nil
         BackgroundAlerts.reset()
+        box.removeTargets()
+        guard !expired else { return }
+        generation += 1
+        unsaved = [:]
+        UserDefaults.standard.removeObject(forKey:ownerKey)
+        UserDefaults.standard.removeObject(forKey:importedKey)
         box.removeAll()
     }
 
@@ -85,18 +96,29 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
         box.remove(drop)
     }
 
-    /// "Open in Adastrion Code": the file becomes a draft in a new chat. Checked, then copied off the main thread.
+    /// "Open in Adastrion Code": the file becomes a draft in a new chat. It belongs to the account signed in,
+    /// or being restored, as it opened; with none, the next sign-in is asked. Checked and copied off the main
+    /// thread; a sign-out meanwhile drops it.
     func open(file url: URL) {
-        let owner = Self.owner
+        let owner = Self.owner ?? UserDefaults.standard.string(forKey:Self.ownerKey).flatMap(SignIn.init(key:))
+        let generation = Self.generation
         Task {
             do {
-                try await Task.detached { try Handoff.stage(url,owner:owner) }.value
+                let drop = try await Task.detached { try Handoff.copy(url,owner:owner) }.value
+                guard Self.generation == generation else { Self.box.remove(drop); return }
+                do { try Self.box.finish(drop) } catch { Self.box.remove(drop); throw error }
+                #if os(iOS)
+                // iOS hands over a copy in this app's Documents/Inbox; once the drop holds it, that copy goes.
+                if let documents = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
+                   ShareBox.inboxCopy(url,documents:documents) { try? FileManager.default.removeItem(at:url) }
+                #endif
                 arrivals += 1
-            } catch { problem = error.localizedDescription }
+            } catch { if Self.generation == generation { problem = error.localizedDescription } }
         }
     }
 
-    nonisolated private static func stage(_ url: URL, owner: SignIn?) throws {
+    /// The file in a drop that is not complete yet: nothing imports it until `finish`.
+    nonisolated private static func copy(_ url: URL, owner: SignIn?) throws -> SharedDrop {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
@@ -104,15 +126,8 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
             throw CoreError("Adastrion Code opens files up to 20 MB.")
         }
         var drop = SharedDrop(owner:owner)
-        do {
-            try box.add(url,named:url.lastPathComponent,to:&drop)
-            try box.finish(drop)
-        } catch { box.remove(drop); throw error }
-        #if os(iOS)
-        // iOS hands over a copy in this app's Documents/Inbox; once the drop holds it, that copy goes.
-        if let documents = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
-           ShareBox.inboxCopy(url,documents:documents) { try? FileManager.default.removeItem(at:url) }
-        #endif
+        do { try box.add(url,named:url.lastPathComponent,to:&drop) } catch { box.remove(drop); throw error }
+        return drop
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
@@ -138,10 +153,14 @@ struct HandoffRoutes: ViewModifier {
     /// `modal` as tasks see it after an await (they hold an older copy of this view).
     @State private var covered = false
     @State private var queued: Destination?
+    /// A drop that asks the owner what to do. The others go on importing meanwhile.
     @State private var stuck: Stuck?
+    /// Drops the owner put off, asked about again when the app next comes back.
+    @State private var later: Set<UUID> = []
 
-    private enum Destination { case chat(Record), inbox }
-    private struct Stuck { let drop: SharedDrop; let message: String }
+    /// A chat by ID, looked up when it opens, or the Inbox (nil).
+    private struct Destination { let owner: SignIn; let chat: String? }
+    private struct Stuck { let drop: SharedDrop; let title: String; let message: String }
     /// A drop kept on disk: `message` asks the owner what to do.
     private struct Kept: Error { let message: String }
 
@@ -157,6 +176,7 @@ struct HandoffRoutes: ViewModifier {
             }
             .onChange(of:phase) {
                 guard phase != .active else { return }
+                later = []
                 offerTargets()
                 #if os(iOS)
                 if phase == .background {
@@ -164,8 +184,8 @@ struct HandoffRoutes: ViewModifier {
                     Self.backgrounded = true
                     #endif
                     BackgroundAlerts.schedule()
-                    let seen = workspace.chats
-                    Task { await BackgroundAlerts.baseline(seen) }
+                    let seen = workspace.chats, owner = Handoff.signIn(of:workspace)
+                    Task { await BackgroundAlerts.baseline(seen,from:owner) }
                 }
                 #endif
             }
@@ -179,10 +199,10 @@ struct HandoffRoutes: ViewModifier {
                 Handoff.shared.problem = nil
                 workspace.error = problem
             }
-            .alert("Shared item not added",isPresented:Binding(get:{ stuck != nil && !modal },set:{ if !$0 { stuck = nil } }),presenting:stuck) { item in
-                Button("Add to a new chat") { retarget(item.drop) }
-                Button("Discard",role:.destructive) { stuck = nil; Handoff.box.remove(item.drop) }
-                Button("Later",role:.cancel) {}
+            .alert(stuck?.title ?? "",isPresented:Binding(get:{ stuck != nil && !modal },set:{ if !$0 { stuck = nil } }),presenting:stuck) { item in
+                Button("Add to a new chat") { assign(item.drop) }
+                Button("Discard",role:.destructive) { decide { Handoff.box.remove(item.drop) } }
+                Button("Later",role:.cancel) { decide { _ = later.insert(item.drop.id) } }
             } message: { Text($0.message) }
             .task {
                 #if os(macOS)
@@ -200,10 +220,15 @@ struct HandoffRoutes: ViewModifier {
 
     private func go(_ destination: Destination) {
         guard !covered else { queued = destination; return }
-        switch destination {
-        case .chat(let chat): open(chat)
-        case .inbox: inbox()
-        }
+        guard destination.owner == Handoff.owner else { return }
+        guard let id = destination.chat else { inbox(); return }
+        // The chat as it is now: one deleted meanwhile opens nothing.
+        if let chat = workspace.chats.first(where:{ $0.id == id }) { open(chat) }
+    }
+
+    /// A chat the list doesn't have yet, made or fetched for a share or an alert.
+    private func register(_ chat: Record) {
+        if !workspace.chats.contains(where:{ $0.id == chat.id }) { workspace.update(chat) }
     }
 
     /// The share sheet can't ask the server, so it offers the chats and projects saved here, for this sign-in only.
@@ -221,30 +246,58 @@ struct HandoffRoutes: ViewModifier {
         #if DEBUG
         Self.seedFixture(owner)
         #endif
-        for drop in Handoff.box.pending() {
-            guard Handoff.owner == owner, stuck == nil else { return }
-            // Placed already, or left by another sign-in: it went with that sign-in.
-            if Handoff.imported(drop) || drop.owner.map({ $0 != owner }) == true { Handoff.box.remove(drop); continue }
+        for drop in Handoff.box.pending() where !later.contains(drop.id) && stuck?.drop.id != drop.id {
+            guard Handoff.owner == owner else { return }
+            // Placed already, or another account's: it went with that sign-in.
+            if Handoff.imported(drop) { Handoff.box.remove(drop); continue }
+            switch drop.claim(by:owner) {
+            case .gone: Handoff.box.remove(drop); continue
+            case .ask:
+                // Opened while no one was signed in, or shared under build 7: added only when the owner says so.
+                ask(Stuck(drop:drop,title:"Shared item waiting",message:"\(Self.contents(drop)) arrived before this sign-in. Add it to a new chat for \(workspace.account.text("email",workspace.account.text("name")))?"))
+                continue
+            case .mine: break
+            }
             do { try await place(drop,owner:owner) }
             catch {
                 guard Handoff.owner == owner else { return }
                 let status = (error as? CoreError)?.status ?? 0
-                // A refused destination or file asks; a lost connection, a busy server or an expired session
-                // (which signs out) leaves the drop for the next try.
-                if error is Kept || (400..<500).contains(status) && ![401,408,429].contains(status) {
-                    let latest = Handoff.box.pending().first { $0.id == drop.id } ?? drop
-                    stuck = Stuck(drop:latest,message:(error as? Kept)?.message ?? error.localizedDescription)
-                } else { workspace.report(error) }
-                return
+                // A refused destination or file asks and the rest go on. A lost connection, a busy server, full
+                // storage or an expired session (which signs out) stops here and leaves the drops for the next try.
+                guard error is Kept || (400..<500).contains(status) && ![401,408,429].contains(status) else { workspace.report(error); return }
+                let latest = Handoff.box.pending().first { $0.id == drop.id } ?? drop
+                ask(Stuck(drop:latest,title:"Shared item not added",message:(error as? Kept)?.message ?? error.localizedDescription))
             }
         }
     }
 
-    /// Puts the drop into a composer draft, recording on disk what it placed, so a retry adds only the rest.
+    private func ask(_ item: Stuck) { if stuck == nil { stuck = item } }
+
+    /// The owner answered: the pass goes on with what is left.
+    private func decide(_ answer: () -> Void) {
+        stuck = nil
+        answer()
+        Handoff.shared.arrivals += 1
+    }
+
+    private static func contents(_ drop: SharedDrop) -> String {
+        drop.files.isEmpty ? "“\(drop.text.prefix(60))”" : drop.files.map { String($0.split(separator:"/").last ?? "") }.joined(separator:", ")
+    }
+
+    private func checkpoint(_ drop: SharedDrop) throws {
+        do { try Handoff.box.finish(drop) }
+        catch { throw CoreError("Adastrion Code couldn’t save its progress with a shared item. Free up some storage, then try again.") }
+    }
+
+    /// Puts the drop into a composer draft. Each step is on disk before it shows, so a retry adds only the rest;
+    /// a step that can't be saved holds the drop until it can.
     private func place(_ original: SharedDrop, owner: SignIn) async throws {
         var drop = original
-        // Opened before anyone signed in: it only ever becomes a new chat.
-        if drop.owner == nil { drop.chat = nil; drop.project = nil; drop.owner = owner }
+        if let made = Handoff.unsaved[drop.id] {
+            try checkpoint(made)
+            Handoff.unsaved[drop.id] = nil
+            drop = made
+        }
         let urls = drop.files.compactMap { path in Handoff.box.url(path,in:drop).map { (path,$0) } }
         let chat: Record
         if let id = drop.chat {
@@ -261,7 +314,7 @@ struct HandoffRoutes: ViewModifier {
             // A retry adds to this chat rather than starting another.
             drop.chat = chat.id
             drop.project = nil
-            try? Handoff.box.finish(drop)
+            do { try checkpoint(drop) } catch { Handoff.unsaved[drop.id] = drop; throw error }
         }
         let textOnly = chat.text("mode") != "agent"
         var files: [DraftFile] = []
@@ -272,24 +325,31 @@ struct HandoffRoutes: ViewModifier {
             catch { left.append(path); problem = error.localizedDescription }
         }
         guard Handoff.owner == owner else { throw CancellationError() }
-        // While a prompt is on its way in this chat, this waits beside its draft and becomes the next draft,
-        // so the posted body and its client id never change.
-        workspace.queueDraft(chat,text:drop.text,files:files)
-        go(.chat(chat))
-        guard let problem else { Handoff.finished(drop); return }
-        drop.text = ""
-        drop.files = left
-        try? Handoff.box.finish(drop)
-        throw Kept(message:problem)
+        if problem == nil { Handoff.finished(drop) } else {
+            var rest = drop
+            rest.text = ""
+            rest.files = left
+            try checkpoint(rest)
+        }
+        register(chat)
+        if !files.isEmpty || !drop.text.isEmpty {
+            // While a prompt is on its way in this chat, this waits beside its draft and becomes the next draft,
+            // so the posted body and its client id never change.
+            workspace.queueDraft(chat,text:drop.text,files:files)
+            go(Destination(owner:owner,chat:chat.id))
+        }
+        if let problem { throw Kept(message:problem) }
     }
 
-    private func retarget(_ drop: SharedDrop) {
-        stuck = nil
+    /// "Add to a new chat": the drop becomes this account's, for a chat of its own.
+    private func assign(_ drop: SharedDrop) {
+        guard let owner = Handoff.owner else { stuck = nil; return }
         var drop = drop
+        drop.owner = owner
         drop.chat = nil
         drop.project = nil
-        try? Handoff.box.finish(drop)
-        Handoff.shared.arrivals += 1
+        do { try checkpoint(drop) } catch { workspace.error = error.localizedDescription }
+        decide {}
     }
 
     private func follow() {
@@ -297,13 +357,15 @@ struct HandoffRoutes: ViewModifier {
         Handoff.shared.route = nil
         // An alert another sign-in posted opens nothing here.
         guard route.owner == owner.key else { return }
-        guard route.target != "inbox", Self.safe(route.target) else { go(.inbox); return }
+        guard route.target != "inbox", Self.safe(route.target) else { go(Destination(owner:owner,chat:nil)); return }
         Task {
             do {
                 let chat = try await workspace.api.call("/api/chats/\(route.target)",query:["limit":"1"]).object("chat")
                 guard chat.id == route.target else { throw CoreError("Conversation unavailable.") }
-                if Handoff.owner == owner { go(.chat(chat)) }
-            } catch { workspace.report(error) }
+                guard Handoff.owner == owner else { return }
+                register(chat)
+                go(Destination(owner:owner,chat:chat.id))
+            } catch { if Handoff.owner == owner { workspace.report(error) } }
         }
     }
 

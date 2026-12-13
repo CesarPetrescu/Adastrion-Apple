@@ -15,6 +15,17 @@ public struct SignIn: Codable, Hashable, Sendable {
     }
     /// For UserDefaults and notification payloads.
     public var key: String { [origin, account, client].joined(separator: "\n") }
+    /// A saved `key`; nil for build 7's, which named no client.
+    public init?(key: String) {
+        let parts = key.components(separatedBy: "\n")
+        guard parts.count == 3 else { return nil }
+        self.init(origin: parts[0], account: parts[1], client: parts[2])
+    }
+
+    /// A saved `key` of another sign-in of this account, or build 7's "<origin> <account>".
+    public func sameAccount(_ saved: String) -> Bool {
+        saved == origin + " " + account || saved.hasPrefix(origin + "\n" + account + "\n")
+    }
 }
 
 /// Something another app shared with Adastrion, waiting to become a composer draft. Nothing is sent.
@@ -39,6 +50,16 @@ public struct SharedDrop: Codable, Identifiable, Equatable {
         self.chat = chat
         self.project = project
         self.owner = owner
+    }
+
+    public enum Claim: Equatable { case mine, ask, gone }
+
+    /// What this drop is to the signed-in `owner`: its own, also from an earlier sign-in of the same account
+    /// that expired; nobody's (a file opened before sign-in, or a build 7 share), which waits for the owner to
+    /// assign it and never imports by itself; or another account's, which goes.
+    public func claim(by owner: SignIn) -> Claim {
+        guard let mine = self.owner else { return .ask }
+        return mine.origin == owner.origin && mine.account == owner.account ? .mine : .gone
     }
 }
 
@@ -161,6 +182,9 @@ public struct ShareBox: Sendable {
             try? fm.removeItem(at: root.appendingPathComponent(name))
         }
     }
+
+    /// The share sheet takes nothing until an account is signed in again.
+    public func removeTargets() { try? FileManager.default.removeItem(at: root.appendingPathComponent("targets.json")) }
 
     public var targets: ShareTargets? {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("targets.json")) else { return nil }
