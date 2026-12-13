@@ -277,26 +277,23 @@ struct ClientView: View {
         #endif
     }
 
+    // macOS reads a sidebar header as one static text, so its controls stay in rows there.
+    #if os(macOS)
+    private var projectsSection: some View {
+        Section("Projects",isExpanded:Binding(get:{ projectsOpen }, set:{
+            projectsOpen = $0
+            UserDefaults.standard.set($0, forKey:projectsKey)
+        })) {
+            projectRows
+            Button("New project",systemImage:"folder.badge.plus") { sheet = .newProject }
+            Button("Manage projects",systemImage:"person.2") { sheet = .projects }
+                .accessibilityIdentifier("open-projects")
+        }
+    }
+    #else
     private var projectsSection: some View {
         Section {
-            if projectsOpen {
-                ForEach(workspace.projects) { group in
-                    Button {
-                        project = group.id
-                        deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
-                    } label: {
-                        Label(group.text("name"),systemImage:project == group.id ? "folder.fill" : "folder")
-                        Spacer()
-                        if project == group.id { Image(systemName:"checkmark") }
-                    }
-                    .accessibilityIdentifier("filter-project-" + group.id)
-                    .contextMenu {
-                        Button("New chat here") { sheet = .create(group.id) }
-                        Button("Project settings") { sheet = .manage(group) }
-                    }
-                }
-                if workspace.projects.isEmpty { Text("No projects yet").foregroundStyle(.secondary) }
-            }
+            if projectsOpen { projectRows }
         } header: {
             HStack(spacing:14) {
                 Button {
@@ -321,9 +318,38 @@ struct ClientView: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless).textCase(nil)
         }
     }
+    #endif
+
+    @ViewBuilder private var projectRows: some View {
+        ForEach(workspace.projects) { group in
+            Button {
+                project = group.id
+                deviceFilter = nil; workspace.filter = "All"; workspace.query = ""
+            } label: {
+                Label(group.text("name"),systemImage:project == group.id ? "folder.fill" : "folder")
+                Spacer()
+                if project == group.id { Image(systemName:"checkmark") }
+            }
+            .accessibilityIdentifier("filter-project-" + group.id)
+            .contextMenu {
+                Button("New chat here") { sheet = .create(group.id) }
+                Button("Project settings") { sheet = .manage(group) }
+            }
+        }
+        if workspace.projects.isEmpty { Text("No projects yet").foregroundStyle(.secondary) }
+    }
+
+    private var filterPicker: some View {
+        Picker("Show",selection:$workspace.filter) {
+            ForEach(["All","Running","Needs you","Unread","Failed","Code","Archived"],id:\.self) { Text($0).tag($0) }
+        }
+    }
 
     private var conversations: some View {
         Section {
+            #if os(macOS)
+            filterPicker.pickerStyle(.menu)
+            #endif
             if workspace.loading { ProgressView() }
             else if rows.isEmpty { Text("No matching conversations").foregroundStyle(.secondary) }
             ForEach(rows) { row in
@@ -358,6 +384,13 @@ struct ClientView: View {
                 }
             }
         } header: {
+            #if os(macOS)
+            HStack {
+                Text(scope).lineLimit(1)
+                Spacer()
+                if let state = workspace.link.label(connected: workspace.connected) { Text(state) }
+            }
+            #else
             HStack(spacing:10) {
                 Text(scope).lineLimit(1)
                 if filtered {
@@ -368,17 +401,14 @@ struct ClientView: View {
                 if let state = workspace.link.label(connected: workspace.connected) {
                     Text(state).font(.caption).foregroundStyle(.secondary)
                 }
-                Menu {
-                    Picker("Show",selection:$workspace.filter) {
-                        ForEach(["All","Running","Needs you","Unread","Failed","Code","Archived"],id:\.self) { Text($0).tag($0) }
-                    }
-                } label: {
+                Menu { filterPicker } label: {
                     Label("Show: " + workspace.filter, systemImage: workspace.filter == "All"
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
                 .accessibilityIdentifier("chat-filter")
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless).textCase(nil)
+            #endif
         }
     }
 }

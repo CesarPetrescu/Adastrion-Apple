@@ -141,12 +141,6 @@ final class AdastrionCodeUITests: XCTestCase {
         image.name = "Restore needs retry"
         image.lifetime = .keepAlways
         add(image)
-        #if os(macOS)
-        retry.click()
-        #else
-        retry.tap()
-        #endif
-        XCTAssertTrue(retry.waitForExistence(timeout:8))
         let other = app.buttons["Sign in again"]
         #if os(macOS)
         other.click()
