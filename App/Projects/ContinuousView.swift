@@ -22,7 +22,7 @@ struct ContinuousView: View {
                 if runs.isEmpty && !list.fields.isEmpty { Text("No runs yet.").foregroundStyle(.secondary) }
                 ForEach(runs) { run in
                     NavigationLink {
-                        ContinuousRunView(workspace:workspace,project:project,run:run) { await load() }
+                        ContinuousRunView(workspace:workspace,project:project,run:run) { await load() }.adminOnly(workspace)
                     } label: {
                         VStack(alignment:.leading,spacing:3) {
                             Text(run.text("title",run.text("task"))).lineLimit(2)
@@ -44,9 +44,10 @@ struct ContinuousView: View {
         }
     }
 
+    /// A 403 here means the admin role is gone: `workspace.admin` drops it, so this screen and the Projects link close.
     private func load() async {
-        do { list = try await workspace.api.call("/api/projects/\(project.id)/continuous"); activity.problem = nil }
-        catch { activity.problem = error.localizedDescription }
+        do { list = try await workspace.admin { try await workspace.api.call("/api/projects/\(project.id)/continuous") }; activity.problem = nil }
+        catch { if (error as? CoreError)?.status == 403 { list = Record() }; activity.problem = error.localizedDescription }
     }
 }
 
@@ -169,18 +170,30 @@ struct ContinuousRunView: View {
     private func act(_ name: String) {
         activity.run {
             let action: ContinuousAction = name == "delete" ? .delete : .control(name)
-            let reply = try await action.change(project:project.id,run:run).send(using:workspace.api)
-            await changed()
-            if name == "delete" { dismiss(); return }
-            if !reply.object("run").id.isEmpty { run = reply.object("run") }
-            await reload()
+            do {
+                let reply = try await action.change(project:project.id,run:run).send(using:workspace.api)
+                await changed()
+                if name == "delete" { dismiss(); return }
+                if !reply.object("run").id.isEmpty { run = reply.object("run") }
+                await reload()
+            } catch let error as CoreError where error.status == 403 {
+                // a control's 403 can also mean "not the owner or starter"; re-reading tells a lost role apart
+                await reload()
+                throw error
+            }
         }
     }
 
+    /// A 403 means the admin role is gone: the cached run and steps are cleared at once, then the screen closes.
     private func reload() async {
         do {
-            detail = try await workspace.api.call("/api/continuous/" + run.id)
+            detail = try await workspace.admin { try await workspace.api.call("/api/continuous/" + run.id) }
             if !detail.object("run").id.isEmpty { run = detail.object("run") }
+        } catch let error as CoreError where error.status == 403 {
+            detail = Record()
+            run = Record(["id":run.id])
+            activity.problem = "You no longer have access to this run."
+            dismiss()
         } catch { activity.problem = error.localizedDescription }
     }
 }
