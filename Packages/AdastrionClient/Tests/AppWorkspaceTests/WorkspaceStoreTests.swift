@@ -278,6 +278,39 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(w.groupDrafts[g]?.file?.text("name"), "plan.txt")
     }
 
+    /// Verify round: a group send with no answer keeps its key and reply target when the room then shows the target
+    /// deleted, so a retry replays it rather than posting a second copy; the saved reply keeps none of the post. An
+    /// upload that finishes after its draft was sent (cleared) does not bring a draft back.
+    func testUncertainGroupSendKeepsItsKeyAndLateUploadsStayOut() async throws {
+        let w = try workspace()
+        let g = UUID().uuidString, room = Record(["id": g, "can": ["post": true]])
+        let post = Record(["id": UUID().uuidString, "roomId": g, "senderName": "Ana", "body": "Lunch?"])
+        let key = UUID().uuidString
+        w.groupDrafts[g] = GroupDraft(text: "Agreed", key: key, reply: post, staged: nil)
+        XCTAssertEqual(w.groupDrafts[g]?.replyTo(in: g)?.text("body"), "")
+        Core.answer("POST /api/rooms/\(g)/messages", 502, #"{"error":"bad_gateway","message":"Core is restarting."}"#)
+        do { try await w.sendGroup(room, text: "Agreed", reply: post, file: nil, key: key); XCTFail("sent") } catch {}
+        let deleted = Record(["id": post.id, "roomId": g, "deletedAt": "2026-12-14T00:00:00Z"])
+        XCTAssertNil(w.settleGroupReply(g, messages: [deleted], complete: true))
+        XCTAssertEqual([w.groupDrafts[g]?.key, w.groupDrafts[g]?.replyID], [key, post.id])
+        Core.answer("POST /api/rooms/\(g)/messages", 404, #"{"error":"not_found","message":"The message you reply to was not found."}"#)
+        do { try await w.sendGroup(room, text: "Agreed", reply: post, file: nil, key: key); XCTFail("sent") } catch {}
+        // Core answered: the key was not taken, so the draft loses the reply target under a new key
+        XCTAssertNil(w.groupDrafts[g]?.replyID)
+        XCTAssertNotEqual(w.groupDrafts[g]?.key, key)
+
+        let other = UUID().uuidString
+        Core.answer("POST /api/rooms/\(other)/files", 200, #"{"files":[{"id":"\#(UUID().uuidString)","roomId":"\#(other)","state":"staged","name":"late.txt"}]}"#)
+        Core.held = "/api/rooms/\(other)/files"
+        let staging = Task { try await w.stageGroupFile(DraftFile(name: "late.txt", data: Data("l".utf8), image: false), in: other, draftKey: UUID().uuidString) }
+        await eventually { Core.count("POST /api/rooms/\(other)/files") == 1 }
+        w.groupDrafts[other] = nil
+        Core.gate.signal()
+        let joined = try await staging.value
+        XCTAssertNil(joined)
+        XCTAssertNil(w.groupDrafts[other])
+    }
+
     /// Review #6 and #11: Core's sweep removed the staged file, so the draft keeps its text and loses the file, with the
     /// expiry line. A reply target Core refuses (404), or a refreshed room shows deleted, leaves the draft too.
     func testGroupDraftLosesAnExpiredFileOrAGoneReply() async throws {

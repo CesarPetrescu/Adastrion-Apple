@@ -204,8 +204,11 @@ public struct ShareBox: Sendable {
     public func removeAll(copying: Set<UUID> = []) {
         let fm = FileManager.default
         let kept = Set((pending().filter { $0.owner == nil && $0.unowned == true }.map(\.id) + copying).map(\.uuidString))
-        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name == "targets.json" || made(name) && !kept.contains(name) {
-            try? fm.removeItem(at: root.appendingPathComponent(name))
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where !kept.contains(name) {
+            if name == "targets.json" || made(name) { try? fm.removeItem(at: root.appendingPathComponent(name)) }
+            // a drop folder holding something this box did not make (a stray .DS_Store): keep the folder, drop its
+            // manifest, so `pending()` never lists it and no other account is offered it
+            else if UUID(uuidString: name)?.uuidString == name { try? fm.removeItem(at: root.appendingPathComponent(name).appendingPathComponent("drop.json")) }
         }
     }
 

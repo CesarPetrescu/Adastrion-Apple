@@ -152,6 +152,8 @@ final class ShareTests: XCTestCase {
         try fm.createDirectory(at:box.root.appendingPathComponent(id.uuidString),withIntermediateDirectories:true)
         try Data(#"{"id":"\#(id.uuidString)","created":0,"text":"A's private note","files":[],"chat":"c1"}"#.utf8)
             .write(to:box.root.appendingPathComponent(id.uuidString + "/drop.json"))
+        // a stray file the box did not make: the folder stays, but its drop must still go from the list
+        try Data().write(to:box.root.appendingPathComponent(id.uuidString + "/.DS_Store"))
         var opened = SharedDrop()
         opened.unowned = true
         try box.add(Data("scan".utf8),named:"Scan.txt",to:&opened)

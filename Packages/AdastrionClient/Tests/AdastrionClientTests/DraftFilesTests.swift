@@ -65,17 +65,17 @@ final class DraftFilesTests: XCTestCase {
         XCTAssertTrue(snapshot.restoreGroups(origin: origin, user: "u", client: UUID().uuidString).isEmpty)
     }
 
-    /// #11: a reply keeps only the other member's post id, name and first 200 characters, never the post or its files.
+    /// #11: a reply keeps only the other member's post id and name, none of the post's text or its files.
     func testGroupReplyKeepsOnlyAReference() throws {
         let post = Record(["id": UUID().uuidString, "roomId": "g", "senderName": "Ana", "senderId": "ana-id",
-                           "body": String(repeating: "a", count: 200) + "PRIVATE TAIL",
+                           "body": "PRIVATE BODY",
                            "files": [["id": UUID().uuidString, "name": "salaries.xlsx"]]])
         let draft = GroupDraft(text: "Agreed", key: "k", reply: post, staged: nil)
         let json = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
-        for secret in ["PRIVATE TAIL", "salaries", "ana-id"] { XCTAssertFalse(json.contains(secret), secret) }
+        for secret in ["PRIVATE", "salaries", "ana-id"] { XCTAssertFalse(json.contains(secret), secret) }
         let back = try JSONDecoder().decode(GroupDraft.self, from: Data(json.utf8)).replyTo(in: "g")
         XCTAssertEqual([back?.id, back?.text("senderName"), back?.text("roomId")], [post.id, "Ana", "g"])
-        XCTAssertEqual(back?.text("body").count, 200)
+        XCTAssertEqual(back?.text("body"), "")
         // gone once the room shows it deleted, or a whole-room load lacks it; kept while older pages aren't loaded
         XCTAssertTrue(draft.replyGone(in: [post.merging(["deletedAt": "2026-12-14T00:00:00Z"])], complete: false))
         XCTAssertTrue(draft.replyGone(in: [], complete: true))

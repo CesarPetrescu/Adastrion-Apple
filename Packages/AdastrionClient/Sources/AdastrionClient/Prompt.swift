@@ -95,7 +95,6 @@ public struct GroupDraft: Codable, Sendable {
     public let key: String
     public let replyID: String?
     private let replyAuthor: String?
-    private let replyPreview: String?
     private let staged: Data?
     public init(text: String, key: String, reply: Record?, staged: Record?) {
         self.text = text
@@ -103,12 +102,12 @@ public struct GroupDraft: Codable, Sendable {
         let reply = reply.flatMap { $0.id.isEmpty ? nil : $0 }
         replyID = reply?.id
         replyAuthor = reply?.text("senderName")
-        replyPreview = reply.map { String($0.text("body").prefix(200)) }
         self.staged = staged.flatMap { try? JSONSerialization.data(withJSONObject: $0.fields) }
     }
     /// The reply target as the composer and `GroupAction.message` use it.
     public func replyTo(in room: String) -> Record? {
-        replyID.map { Record(["id": $0, "roomId": room, "senderName": replyAuthor ?? "", "body": replyPreview ?? ""]) }
+        // only the reference and the name the composer shows: none of the other member's post is kept
+        replyID.map { Record(["id": $0, "roomId": room, "senderName": replyAuthor ?? ""]) }
     }
     public var file: Record? { staged.flatMap { try? Record(data: $0) } }
     /// A reply target alone is no message.

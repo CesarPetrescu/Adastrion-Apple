@@ -127,13 +127,17 @@ final class Workspace {
     /// loses the file; when Core refuses the reply target (403, 404), the draft loses that.
     func sendGroup(_ room: Record, text: String, reply: Record?, file: Record?, key: String) async throws {
         let id = room.id
+        uncertainGroupSends.insert(key)
         do {
             let result = try await GroupAction.message(text, reply: reply, file: file, key: key)
                 .change(for: room, account: account.id).send(using: api)
             guard result.object("message").text("roomId") == id else { throw CoreError("Send was not confirmed.") }
+            uncertainGroupSends.remove(key)
             if groupDrafts[id]?.key == key { groupDrafts[id] = nil }
             flushDrafts()
         } catch let failure as CoreError {
+            // Core answered (4xx): this key was not taken, so the draft may change under a new one
+            if (400..<500).contains(failure.status) { uncertainGroupSends.remove(key) }
             let saved = groupDrafts[id].flatMap { $0.key == key ? $0 : nil }
             if file != nil, failure.status == 400, failure.message.hasPrefix("Upload the files") {
                 if let saved { groupDrafts[id] = saved.dropping(file: true, in: id) }
@@ -147,9 +151,11 @@ final class Workspace {
     /// Stages a file for a project group message. It joins that group's saved draft even if the view has closed,
     /// unless the draft changed meanwhile (another key). Returns the draft it joined.
     func stageGroupFile(_ file: DraftFile, in room: String, draftKey: String) async throws -> GroupDraft? {
+        // reserve the key, so a draft sent or replaced while this uploads (nil, or another key) does not take the file
+        if groupDrafts[room] == nil { groupDrafts[room] = GroupDraft(text: "", key: draftKey, reply: nil, staged: nil) }
         let staged = try await api.stage(file, in: room)
         let saved = groupDrafts[room]
-        guard saved == nil || saved?.key == draftKey else { return nil }
+        guard saved?.key == draftKey else { return nil }
         let draft = GroupDraft(text: saved?.text ?? "", key: UUID().uuidString, reply: saved?.replyTo(in: room), staged: staged)
         groupDrafts[room] = draft
         return draft
@@ -157,9 +163,14 @@ final class Workspace {
 
     /// After a room refresh: a saved reply target the room shows deleted, or that a whole-room load lacks, is dropped,
     /// and so is any once the room refused this person (`lost`: 403, 404). Returns the changed draft.
+    /// Group sends with no answer from Core yet: their draft keeps its key (and reply target) until one comes,
+    /// so a retry replays the same message instead of posting a second copy.
+    private var uncertainGroupSends = Set<String>()
+
     @discardableResult
     func settleGroupReply(_ room: String, messages: [Record], complete: Bool, lost: Bool = false) -> GroupDraft? {
-        guard let draft = groupDrafts[room], draft.replyID != nil,
+        // ponytail: in memory only; after a relaunch an unanswered send can still lose its reply target under a new key
+        guard let draft = groupDrafts[room], draft.replyID != nil, !uncertainGroupSends.contains(draft.key),
               lost || draft.replyGone(in: messages, complete: complete) else { return nil }
         groupDrafts[room] = draft.dropping(reply: true, in: room)
         return groupDrafts[room]
