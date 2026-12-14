@@ -36,6 +36,8 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     /// A saved sign-in is still being opened (launch, or Retry after it stalled): a file opened meanwhile is its.
     /// Off once that ends, and when the person picks "Sign in again"; then a file opened signed out is unowned and asks.
     static var restoring = true
+    /// Files being copied with no owner: a sign-out meanwhile keeps them, as it keeps finished ones.
+    private static var copying: Set<UUID> = []
     /// A new chat made for a drop whose manifest could not record it: the drop waits until it can, rather than make another.
     static var unsaved: [UUID: SharedDrop] = [:]
     private static let ownerKey = "handoff-owner"
@@ -45,10 +47,8 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     /// group, or the Mac), a folder of this app's own still takes files opened in Adastrion Code.
     nonisolated static let box: ShareBox = {
         #if os(iOS)
-        let ids = ShareBox.groups(bundleID:Bundle.main.bundleIdentifier ?? "",info:Bundle.main.infoDictionary ?? [:])
-        if let group = ids.lazy.compactMap({ FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:$0) }).first {
-            return ShareBox(root:group.appendingPathComponent("Shared",isDirectory:true))
-        }
+        if let group = ShareBox.group(bundleID:Bundle.main.bundleIdentifier ?? "",info:Bundle.main.infoDictionary ?? [:],
+                                      container:{ FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:$0) }) { return group }
         #endif
         let support = (try? FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true))
             ?? FileManager.default.temporaryDirectory
@@ -64,17 +64,21 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
     static func attach(_ workspace: Workspace) {
         let next = signIn(of:workspace)
         if owner != next {
-            if let saved = UserDefaults.standard.string(forKey:ownerKey), saved != next.key { signOut(expired:next.sameAccount(saved)) }
+            let saved = UserDefaults.standard.string(forKey:ownerKey)
+            let upgraded = BackgroundAlerts.build7(for:next,saved:saved)
+            if let saved, saved != next.key { signOut(expired:next.sameAccount(saved)) }
             UserDefaults.standard.set(next.key,forKey:ownerKey)
             owner = next
+            if let upgraded { BackgroundAlerts.resume(upgraded) }
             // The share sheet takes shares only for the account it can name.
             if box.targets?.owner != next { try? box.save(targets:[],owner:next) }
         }
         BackgroundAlerts.workspace = workspace
     }
 
-    /// Sign-out: alerts, taps, the share sheet's list, pending shares and files being copied go. An expired
-    /// session (`expired`) keeps pending shares on disk, for this account only: another account's sign-in clears them.
+    /// Sign-out: alerts, taps, the share sheet's list and the account's pending shares and file copies go. Files
+    /// opened with no owner stay for the next one to assign. An expired session (`expired`) keeps pending shares on
+    /// disk, for this account only: another account's sign-in clears them.
     static func signOut(expired: Bool = false) {
         owner = nil
         shared.route = nil
@@ -86,7 +90,7 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
         unsaved = [:]
         UserDefaults.standard.removeObject(forKey:ownerKey)
         UserDefaults.standard.removeObject(forKey:importedKey)
-        box.removeAll()
+        box.removeAll(copying:copying)
     }
 
     /// A drop already placed in full, whose folder could not be removed: never placed twice.
@@ -112,9 +116,13 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
             if let signedIn { owner = signedIn }
             else if restoring { owner = await Task.detached { SignIn.opener(signedIn:nil,saved:saved,keptClient:(try? Vault.read())?.client) }.value }
             else { owner = nil }
+            let blank = SharedDrop(owner:owner)
+            if owner == nil { Self.copying.insert(blank.id) }
+            defer { Self.copying.remove(blank.id) }
             do {
-                let drop = try await Task.detached { try Handoff.copy(url,owner:owner) }.value
-                guard Self.generation == generation else { Self.box.remove(drop); return }
+                let drop = try await Task.detached { try Handoff.copy(url,into:blank) }.value
+                // Signed out meanwhile: a file of that sign-in goes; one with no owner waits for the next.
+                guard owner == nil || Self.generation == generation else { Self.box.remove(drop); return }
                 do { try Self.box.finish(drop) } catch { Self.box.remove(drop); throw error }
                 #if os(iOS)
                 // iOS hands over a copy in this app's Documents/Inbox; once the drop holds it, that copy goes.
@@ -122,19 +130,19 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
                    ShareBox.inboxCopy(url,documents:documents) { try? FileManager.default.removeItem(at:url) }
                 #endif
                 arrivals += 1
-            } catch { if Self.generation == generation { problem = Problem(owner:owner,message:error.localizedDescription) } }
+            } catch { if owner == nil || Self.generation == generation { problem = Problem(owner:owner,message:error.localizedDescription) } }
         }
     }
 
     /// The file in a drop that is not complete yet: nothing imports it until `finish`.
-    nonisolated private static func copy(_ url: URL, owner: SignIn?) throws -> SharedDrop {
+    nonisolated private static func copy(_ url: URL, into blank: SharedDrop) throws -> SharedDrop {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= 20 * 1024 * 1024 else {
             throw CoreError("Adastrion Code opens files up to 20 MB.")
         }
-        var drop = SharedDrop(owner:owner)
+        var drop = blank
         do { try box.add(url,named:url.lastPathComponent,to:&drop) } catch { box.remove(drop); throw error }
         return drop
     }

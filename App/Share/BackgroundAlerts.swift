@@ -38,6 +38,18 @@ import BackgroundTasks
         return nil
     }
 
+    /// Alerts build 7 left on for `owner` (`saved`: its saved sign-in), read before anything resets them.
+    static func build7(for owner: SignIn, saved: String?) -> AlertLedger? {
+        AlertLedger.upgrade(UserDefaults.standard.data(forKey:key),saved:saved,to:owner)
+    }
+
+    /// On again after the upgrade, from a fresh baseline: this first check records what is there without alerting.
+    static func resume(_ record: AlertLedger) {
+        ledger = record
+        schedule()
+        Task { await check(post:false) }
+    }
+
     /// Off or signed out: no record, no scheduled check and no delivered alert stays.
     static func reset() {
         ledger = nil

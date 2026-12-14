@@ -39,7 +39,7 @@ public struct SignIn: Codable, Hashable, Sendable {
 /// Something another app shared with Adastrion, waiting to become a composer draft. Nothing is sent.
 /// A failed import keeps it: what was placed leaves it (`text` empties, `files` shrink) and a chat it
 /// created becomes its `chat`, so a retry neither repeats text nor makes another chat.
-public struct SharedDrop: Codable, Identifiable, Equatable {
+public struct SharedDrop: Codable, Identifiable, Equatable, Sendable {
     public var id = UUID()
     public var created = Date()
     /// Shared text and links, one per line.
@@ -102,6 +102,17 @@ public struct ShareBox: Sendable {
         let main = bundleID.hasSuffix(".share") ? String(bundleID.dropLast(6)) : bundleID
         let ids = (info["ALTAppGroups"] as? [String] ?? []) + ["group." + main]
         return ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// The App Group's box: the first group this process was given whose folder it can write. Nil when the signer
+    /// gave it none (iloader can sign the share extension without one): the caller says so, or uses `local`.
+    public static func group(bundleID: String, info: [String: Any], container: (String) -> URL?) -> ShareBox? {
+        for id in groups(bundleID: bundleID, info: info) {
+            guard let url = container(id) else { continue }
+            let box = ShareBox(root: url.appendingPathComponent("Shared", isDirectory: true))
+            if (try? FileManager.default.createDirectory(at: box.root, withIntermediateDirectories: true)) != nil { return box }
+        }
+        return nil
     }
 
     /// Without an App Group (the Mac, which runs outside the sandbox, or a signer that gave none): a folder
@@ -183,10 +194,12 @@ public struct ShareBox: Sendable {
         if made(drop.id.uuidString) { try? FileManager.default.removeItem(at: folder(drop)) }
     }
 
-    /// Sign-out: drops and the recent chat list go. Only what this box made, never the root or anything else in it.
-    public func removeAll() {
+    /// Sign-out: an account's drops and the recent chat list go. Only what this box made, never the root or anything
+    /// else in it. Files opened with no owner stay, finished or still being copied (`copying`), for the next owner.
+    public func removeAll(copying: Set<UUID> = []) {
         let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name == "targets.json" || made(name) {
+        let kept = Set((pending().filter { $0.owner == nil }.map(\.id) + copying).map(\.uuidString))
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name == "targets.json" || made(name) && !kept.contains(name) {
             try? fm.removeItem(at: root.appendingPathComponent(name))
         }
     }

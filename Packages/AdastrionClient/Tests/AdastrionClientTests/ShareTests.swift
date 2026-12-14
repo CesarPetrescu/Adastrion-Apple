@@ -111,6 +111,56 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(SharedDrop(owner:SignIn.opener(signedIn:nil,saved:a.key,keptClient:nil)).claim(by:a),.ask)
     }
 
+    /// Another account's sign-in clears the last one's drops, never a file opened with no owner, finished or still
+    /// being copied: the next owner is asked about it.
+    func testSignOutKeepsFilesNobodyOwns() throws {
+        let fm = FileManager.default
+        let box = ShareBox(root:fm.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? fm.removeItem(at:box.root) }
+        let a = SignIn(origin:"https://chat.example",account:"me",client:"c1")
+        var theirs = SharedDrop(text:"Trail",owner:a)
+        try box.add(Data("1.5 km".utf8),named:"Route.txt",to:&theirs)
+        try box.finish(theirs)
+        var half = SharedDrop(owner:a)
+        try box.add(Data("half".utf8),named:"Half.txt",to:&half)
+        var nobody = SharedDrop()
+        try box.add(Data("private".utf8),named:"Notes.txt",to:&nobody)
+        try box.finish(nobody)
+        var copying = SharedDrop()
+        try box.add(Data("scan".utf8),named:"Scan.txt",to:&copying)
+        try box.save(targets:[],owner:a)
+        box.removeAll(copying:[copying.id])
+        XCTAssertEqual(box.pending(),[nobody])
+        XCTAssertNil(box.targets)
+        XCTAssertFalse(fm.fileExists(atPath:box.root.appendingPathComponent(half.id.uuidString).path))
+        try box.finish(copying)
+        XCTAssertEqual(box.pending(),[nobody,copying].sorted { $0.created < $1.created })
+        let b = SignIn(origin:"https://chat.example",account:"you",client:"c2")
+        XCTAssertEqual(box.pending().map { $0.claim(by:b) },[.ask,.ask])
+        XCTAssertEqual(try String(contentsOf:XCTUnwrap(box.url(copying.files[0],in:copying)),encoding:.utf8),"scan")
+    }
+
+    /// Signed without an App Group, or with one it can't write: no shared box, so the share sheet says so and the
+    /// app uses a folder of its own.
+    func testNoAppGroupMeansNoSharedBox() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:temp) }
+        try fm.createDirectory(at:temp,withIntermediateDirectories:true)
+        XCTAssertNil(ShareBox.group(bundleID:"com.adastrion.code.share",info:[:]) { _ in nil })
+        let file = temp.appendingPathComponent("not-a-folder")
+        try Data().write(to:file)
+        XCTAssertNil(ShareBox.group(bundleID:"com.adastrion.code.share",info:[:]) { _ in file },"a group folder it can't write")
+        var asked: [String] = []
+        let box = try XCTUnwrap(ShareBox.group(bundleID:"com.adastrion.code.share",info:["ALTAppGroups":["group.alt"]]) { id in
+            asked.append(id)
+            return id == "group.com.adastrion.code" ? temp : nil
+        })
+        XCTAssertEqual(asked,["group.alt","group.com.adastrion.code"])
+        XCTAssertEqual(box.root.path,temp.appendingPathComponent("Shared").path)
+        XCTAssertTrue(fm.fileExists(atPath:box.root.path))
+    }
+
     func testOnlyTheInboxCopyIsDeleted() {
         let documents = URL(fileURLWithPath:"/var/mobile/Containers/Data/Application/X/Documents")
         XCTAssertTrue(ShareBox.inboxCopy(documents.appendingPathComponent("Inbox/Report.pdf"),documents:documents))
@@ -213,6 +263,22 @@ final class AlertLedgerTests: XCTestCase {
         let recovered = chat.merging(["updatedAt":ISO8601DateFormatter().string(from:Date().addingTimeInterval(60))])
         ledger.saw(chats:[recovered])
         XCTAssertEqual(ledger.review(chats:failed,inbox:[]).count,1,"a newer recovery alerts again")
+    }
+
+    /// Alerts build 7 had on stay on for that account after the upgrade, and its first check posts nothing from before.
+    func testBuild7AlertsStayOnSilently() throws {
+        let stored = Data(#"{"user":"me","chats":["c1:needs_input"],"inbox":["question:c1:r1"]}"#.utf8)
+        let saved = "https://chat.example me"
+        XCTAssertNil(AlertLedger.upgrade(stored,saved:saved,to:SignIn(origin:"https://chat.example",account:"you",client:"c1")))
+        XCTAssertNil(AlertLedger.upgrade(stored,saved:"https://other.example me",to:owner))
+        XCTAssertNil(AlertLedger.upgrade(nil,saved:saved,to:owner))
+        XCTAssertNil(AlertLedger.upgrade(try JSONEncoder().encode(AlertLedger(owner:owner)),saved:saved,to:owner),"already current")
+        var ledger = try XCTUnwrap(AlertLedger.upgrade(stored,saved:saved,to:owner))
+        XCTAssertEqual(ledger.owner,owner)
+        let failed = chat.merging(["status":"error"])
+        let done = chat.merging(["id":"c2","status":"idle","unread":true,"lastMessageAt":"2026-12-13T10:00:00Z"])
+        XCTAssertEqual(ledger.review(chats:[failed,done],inbox:[question("r2",opened:0)],at:at(60)),[],"nothing from before")
+        XCTAssertEqual(ledger.review(chats:[failed,done,chat.merging(["id":"c3","status":"error"])],inbox:[question("r2",opened:0)],at:at(120)).map(\.chat),["c3"])
     }
 
     /// Leaving the screen records what the app showed and forgets nothing, however little had loaded.

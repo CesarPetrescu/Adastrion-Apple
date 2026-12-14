@@ -9,9 +9,9 @@ import AdastrionClient
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        let ids = ShareBox.groups(bundleID:Bundle.main.bundleIdentifier ?? "",info:Bundle.main.infoDictionary ?? [:])
-        let box = ids.lazy.compactMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:$0) }.first
-            .map { ShareBox(root:$0.appendingPathComponent("Shared",isDirectory:true)) }
+        // Signed without a usable App Group: no box, and the sheet says so instead of taking anything.
+        let box = ShareBox.group(bundleID:Bundle.main.bundleIdentifier ?? "",info:Bundle.main.infoDictionary ?? [:],
+                                 container:{ FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:$0) })
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         let host = UIHostingController(rootView:SharePicker(box:box,providers:providers) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems:nil,completionHandler:nil)

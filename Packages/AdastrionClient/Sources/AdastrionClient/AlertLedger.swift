@@ -26,6 +26,15 @@ public struct AlertLedger: Codable, Equatable {
     private var checked: Date?
     public init(owner: SignIn) { self.owner = owner }
 
+    /// Build 7 stored `{"user": <account>, "chats": [...], "inbox": [...]}`, and "<origin> <account>" as the saved
+    /// sign-in. Alerts that account had on there stay on, from a fresh baseline: the first check only records.
+    public static func upgrade(_ stored: Data?, saved: String?, to owner: SignIn) -> AlertLedger? {
+        struct Build7: Decodable { let user: String }
+        guard let stored, saved == owner.origin + " " + owner.account,
+              (try? JSONDecoder().decode(Build7.self, from: stored))?.user == owner.account else { return nil }
+        return AlertLedger(owner: owner)
+    }
+
     /// The server's own rule for pushes: your top-level chats, not workers or task sessions.
     private func classify(_ chat: Record) -> (notice: ChatNotice, key: String)? {
         guard !chat.id.isEmpty, chat.text("parentChatId").isEmpty, !chat.managed, !chat.archived,
