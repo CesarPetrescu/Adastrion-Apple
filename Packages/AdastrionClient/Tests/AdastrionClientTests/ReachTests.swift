@@ -117,4 +117,54 @@ final class ReachTests: XCTestCase {
         XCTAssertEqual(ReachText.shown("a\n\n \n\t\n\nb"), "a\n⋯ 4 blank lines ⋯\nb")
         XCTAssertEqual(ReachText.shown("tab\there\nline"), "tab\there\nline")
     }
+
+    // R1: a group chat's post, even one for a thread, is denied for the whole group chat (Core writes the post's own
+    // level); the body is the web's, and the words say so
+    func testDontAllowHereNamesTheWholeGroupChat() throws {
+        let thread = post(["target": ["kind": "room", "title": "#general · launch", "parentRoomId": other],
+                           "canRemember": [["policy": "deny", "level": "room", "revision": 3]]])
+        let body = try ReachAnswer.dontAllowHere.change(thread, key: "k").body ?? [:]
+        XCTAssertEqual(Set((body["remember"] as? [String: Any] ?? [:]).keys), ["policy", "expectedRevision"], "no level: as the web, Core picks the post's own")
+        XCTAssertEqual(ReachAnswer.place(thread), "the whole group chat “#general” and all its threads")
+        XCTAssertEqual(ReachAnswer.place(post(["target": ["kind": "chat", "title": "Q4 budget"]])), "Q4 budget")
+    }
+
+    // R3: an answered card offers nothing until a read that started after the answer comes back
+    func testAnsweredCardWaitsForAFreshRead() {
+        let card = post(["canRemember": [["policy": "deny", "level": "chat", "revision": 1]]])
+        var cards = ReachCards()
+        let first = cards.begin()
+        XCTAssertTrue(cards.apply([card], read: first))
+        XCTAssertEqual(cards.offered(card), [.allowOnce, .decline, .dontAllowHere])
+        let inFlight = cards.begin()
+        cards.sent(card.id)
+        XCTAssertEqual(cards.offered(card), [], "answered: nothing to send again")
+        XCTAssertFalse(cards.apply([card], read: inFlight), "a read from before the answer can't bring the old card back")
+        _ = cards.begin()                      // a read that fails: nothing applied
+        XCTAssertEqual(cards.offered(card), [], "a failed reload leaves it answered")
+        let fresh = cards.begin()
+        XCTAssertTrue(cards.apply([post(["state": "approved"])], read: fresh))
+        XCTAssertEqual(cards.answered, [])
+        XCTAssertEqual(cards.posts.map { $0.map(\.id) }, [tapped])
+        XCTAssertEqual(cards.offered(cards.posts![0]), [])
+    }
+}
+
+// R2: two saved messages with one role and time both show, on one page and across pages; the same entry shows once;
+// a live frame still stands in for its saved message
+final class TranscriptTieTests: XCTestCase {
+    private func entry(_ id: String, _ role: String, _ text: String, _ ms: Int) -> [String: Any] {
+        ["entryId": id, "message": ["role": role, "content": text, "timestamp": ms]]
+    }
+
+    func testTiedTimesKeepEveryMessage() {
+        var t = Transcript()
+        t.page(Record(["older": true, "run": ["running": false], "messages": [entry("e3", "user", "c", 2000), entry("e4", "user", "d", 2000), entry("e5", "assistant", "e", 3000)]]))
+        XCTAssertEqual(t.posts.map(\.text), ["c", "d", "e"])
+        t.page(Record(["older": false, "messages": [entry("e1", "user", "a", 1000), entry("e2", "user", "b", 2000), entry("e3", "user", "c", 2000)]]), older: true)
+        XCTAssertEqual(t.posts.map(\.text), ["a", "b", "c", "d", "e"], "the overlapping entry once, the tie across pages kept")
+        XCTAssertEqual(Set(t.posts.map(\.id)).count, 5)
+        XCTAssertEqual(t.posts.first { $0.text == "c" }?.id, "user:2000", "the newest page keeps the id live frames use")
+        XCTAssertNil(t.before)
+    }
 }

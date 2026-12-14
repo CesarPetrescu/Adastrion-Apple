@@ -9,20 +9,19 @@ struct ReachReview: View {
     let workspace: Workspace
     let task: String
     var tapped: String?
-    @State private var posts: [Record]?
+    /// The posts and the cards answered since the last read (they offer nothing until a fresh read comes back).
+    @State private var cards = ReachCards()
     @State private var open: Set<String> = []
     @State private var problem: String?
     @State private var busy = false
     @State private var asking: (answer: ReachAnswer, post: Record)?
-    /// Each read and each answer bumps it: only the newest read applies.
-    @State private var reads = 0
 
     var body: some View {
         List {
             Problem(text:problem)
-            if posts == nil && problem == nil { ProgressView() }
-            if posts?.isEmpty == true { ContentUnavailableView("No posts wait for you",systemImage:"checkmark.circle") }
-            ForEach(posts ?? []) { card($0) }
+            if cards.posts == nil && problem == nil { ProgressView() }
+            if cards.posts?.isEmpty == true { ContentUnavailableView("No posts wait for you",systemImage:"checkmark.circle") }
+            ForEach(cards.posts ?? []) { card($0) }
         }
         .navigationTitle("Proposed posts")
         .disabled(busy)
@@ -62,12 +61,14 @@ struct ReachReview: View {
                 ForEach(post.object("decision").records("gates").map { $0.text("label") }.filter { !$0.isEmpty && $0 != post.object("decision").text("because") },id:\.self) {
                     Text("· " + $0).font(.caption).foregroundStyle(.orange)
                 }
-                ForEach(ReachAnswer.offered(post),id:\.self) { answer in
+                ForEach(cards.offered(post),id:\.self) { answer in
                     Button(answer.label,role:[ReachAnswer.decline,.dontAllowHere,.cancel].contains(answer) ? .destructive : nil) {
                         if [ReachAnswer.giveControlAndRun,.giveControl,.dontAllowHere].contains(answer) { asking = (answer,post) } else { self.answer(answer,post) }
                     }.accessibilityIdentifier("reach-\(answer)-" + post.id)
                 }
-                if !ReachAnswer.offered(post).isEmpty {
+                if cards.answered.contains(post.id) {
+                    Label("Answered. Pull to refresh if this doesn't update.",systemImage:"clock").font(.caption).foregroundStyle(.secondary)
+                } else if !cards.offered(post).isEmpty {
                     Text(post.text("capability") == "code_work" ? "Runs this in \(target.text("title","the session")). Commands run right away with your account's rights." : "Sends this message once.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -91,8 +92,8 @@ struct ReachReview: View {
 
     private func pill(_ post: Record) -> some View {
         let state = post.text("state"), control = post.text("waitReason") == "human_control" && state != "pending_approval"
-        let words = control ? "Waits for your control" : ["pending_approval":"Needs you","admitted":"Allowed","approved":"Allowed","sending":"Sending"][state] ?? TaskWords.words(state)
-        let color: Color = control || state == "pending_approval" ? .orange : state == "sent" ? .green : ["refused","failed"].contains(state) ? .red
+        let words = cards.answered.contains(post.id) ? "Answered" : control ? "Waits for your control" : ["pending_approval":"Needs you","admitted":"Allowed","approved":"Allowed","sending":"Sending"][state] ?? TaskWords.words(state)
+        let color: Color = cards.answered.contains(post.id) ? .secondary : control || state == "pending_approval" ? .orange : state == "sent" ? .green : ["refused","failed"].contains(state) ? .red
             : ["declined","revoked","expired"].contains(state) ? .secondary : .blue
         return Text(words).font(.caption.weight(.semibold)).padding(.horizontal,8).padding(.vertical,2)
             .background(color.opacity(0.18),in:Capsule()).foregroundStyle(color)
@@ -112,20 +113,25 @@ struct ReachReview: View {
 
     private func question(_ answer: ReachAnswer, _ post: Record) -> String {
         let title = post.object("target").text("title","this place")
-        return answer == .dontAllowHere ? "Decline and don't allow posts in \(title)?" : "Give control of \(title) to Atlas for one run?"
+        return answer == .dontAllowHere ? "Decline, and don't allow posts in \(ReachAnswer.place(post))?" : "Give control of \(title) to Atlas for one run?"
     }
     private func consequence(_ answer: ReachAnswer, _ post: Record) -> String {
         let title = post.object("target").text("title","this place")
-        return answer == .dontAllowHere ? "This post is declined, and Atlas stops asking to post in \(title). You can change this in Access rules."
+        return answer == .dontAllowHere ? "This post is declined, and \(post.text("coworkerName","Atlas")) may no longer post in \(ReachAnswer.place(post)). You can change this in Access rules."
             : "Runs this in \(title). Commands run right away with your account's rights."
     }
 
     private func answer(_ answer: ReachAnswer, _ post: Record) {
+        // a card answered since the last read (a dialog left open, say) never sends again
+        guard cards.offered(post).contains(answer) else { return }
         busy = true
-        reads += 1
         Task {
             var failure: String?
-            do { _ = try await answer.change(post,key:UUID().uuidString).send(using:workspace.api) }
+            do {
+                let change = try answer.change(post,key:UUID().uuidString)
+                cards.sent(post.id)
+                _ = try await change.send(using:workspace.api)
+            }
             catch let error as CoreError where error.code == "consent_stale" { failure = "This changed, review again." }
             catch { failure = error.localizedDescription }
             await load()
@@ -135,13 +141,10 @@ struct ReachReview: View {
     }
 
     private func load() async {
-        reads += 1
-        let read = reads
+        let read = cards.begin()
         do {
-            let next = try await workspace.api.reachPosts(task:task,keep:[tapped].compactMap { $0 } + (posts ?? []).map(\.id))
-            guard read == reads else { return }
-            posts = next
-            problem = nil
-        } catch { if read == reads { problem = error.localizedDescription } }
+            let next = try await workspace.api.reachPosts(task:task,keep:[tapped].compactMap { $0 } + (cards.posts ?? []).map(\.id))
+            if cards.apply(next,read:read) { problem = nil }
+        } catch { problem = error.localizedDescription }
     }
 }

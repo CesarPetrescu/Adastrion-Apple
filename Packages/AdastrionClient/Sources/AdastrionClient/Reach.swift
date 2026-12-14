@@ -34,6 +34,15 @@ public enum ReachAnswer: CaseIterable {
         return (held ? [.giveControlAndRun, .runWhenDone] : [.allowOnce]) + [.decline] + (deny(post) == nil ? [] : [.dontAllowHere])
     }
 
+    /// The place "Don't allow here" covers, as Core writes it (the post's own level). A group chat's post covers the whole
+    /// group chat and its threads, even when it was for one thread (as on the web, whose body is the same).
+    public static func place(_ post: Record) -> String {
+        let target = post.object("target")
+        guard target.text("kind") == "room" else { return target.text("title", post.text("capability") == "code_work" ? "this session" : "this chat") }
+        let group = target.text("title").components(separatedBy: " · ").first ?? ""
+        return "the whole group chat " + (group.isEmpty ? "" : "“\(group)” ") + "and all its threads"
+    }
+
     static let ended: Set<String> = ["sent", "declined", "refused", "revoked", "expired", "failed"]
     static func deny(_ post: Record) -> Record? { post.records("canRemember").first { $0.text("policy") == "deny" } }
 
@@ -62,6 +71,27 @@ public enum ReachAnswer: CaseIterable {
             return Change("/api/agent-tasks/" + task + "/consent", "POST", body)
         }
     }
+}
+
+/// The review's posts and the ones answered since the last read. An answered card offers nothing until a read that
+/// started after its answer comes back, so a second answer can't go out from a card Core has already moved on from.
+public struct ReachCards {
+    public private(set) var posts: [Record]?
+    public private(set) var answered: Set<String> = []
+    private var reads = 0
+    public init() {}
+
+    /// Starts a read: pass the number to `apply`.
+    public mutating func begin() -> Int { reads += 1; return reads }
+    /// An answer went out, or may have: its card waits for a fresh read, and reads already in flight no longer apply.
+    public mutating func sent(_ id: String) { answered.insert(id); reads += 1 }
+    /// A read's posts, kept only when no read or answer started after it.
+    public mutating func apply(_ next: [Record], read: Int) -> Bool {
+        guard read == reads else { return false }
+        (posts, answered) = (next, [])
+        return true
+    }
+    public func offered(_ post: Record) -> [ReachAnswer] { answered.contains(post.id) ? [] : ReachAnswer.offered(post) }
 }
 
 public extension CoreAPI {

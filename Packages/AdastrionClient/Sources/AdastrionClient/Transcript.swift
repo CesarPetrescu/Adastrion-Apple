@@ -2,7 +2,11 @@
 import Foundation
 
 public struct Post: Identifiable {
-    public let id: String
+    /// `role:timestamp` (a tool result: its call id), which live frames share with the saved message. A second saved
+    /// message with the same role and time gets its entry id appended (see `Transcript.page`).
+    public internal(set) var id: String
+    /// Core's entry id for a saved message (empty for a live frame).
+    var entry = ""
     public var role: String
     public var text: String
     public var photos: [String]
@@ -127,14 +131,19 @@ public struct Transcript {
 
     public mutating func page(_ detail: Record, older: Bool = false, acceptState: Bool = true) {
         let entries = detail.records("messages")
-        var seen = Set<String>()
+        // a saved message is its entry: an entry already shown stays as it is, while two messages Pi stamped with one time
+        // both show (on one page or across pages), the later-read one's id naming its entry
+        let key = { (post: Post) in post.entry.isEmpty ? post.id : post.entry }
+        var seen = Set(older ? history.map(key) : []), ids = Set(older ? history.map(\.id) : [])
         let rows = entries.compactMap { item -> Post? in
-            let row = Post(item.object("message"), fallback: item.text("entryId"))
-            guard row.role != "system", !row.role.isEmpty, seen.insert(row.id).inserted else { return nil }
+            var row = Post(item.object("message"), fallback: item.text("entryId"))
+            row.entry = item.text("entryId")
+            guard row.role != "system", !row.role.isEmpty, seen.insert(key(row)).inserted else { return nil }
+            if !ids.insert(row.id).inserted { row.id += "#" + row.entry; ids.insert(row.id) }
             return row
         }
         if older {
-            history = rows + history.filter { !seen.contains($0.id) }
+            history = rows + history
         } else {
             if acceptState {
                 state(detail.object("run"))
