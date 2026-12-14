@@ -60,4 +60,55 @@ final class MathTextTests: XCTestCase {
         XCTAssertEqual(MathText.segments(huge), [.text(huge)])
         XCTAssertEqual(MathText.segments("\u{FFFC} $x$"), [.text("\u{FFFC} $x$")])
     }
+
+    /// Review 05 #1, #2, #4, #8: what SwiftMath 1.7.3 traps on, or silently drops, never reaches it.
+    func testSafeTeXKeepsCrashersFromSwiftMath() {
+        let crashers = [#"\begin{matrix}{a\\b\\c\end{matrix}"#, #"\begin{matrix}a^\\b\\c\end{matrix}"#,
+                        #"\begin{matrix}\frac\over a\\b\\c\end{matrix}"#, #"\begin{matrix}\left(\frac\right)\\x\\y\end{matrix}"#,
+                        #"\begin{matrix}\sqrt[a\\b]{c}\\d\end{matrix}"#, #"\left( a \\ b \right)"#, "{a & b}",
+                        "x" + String(repeating:"\u{E0100}", count:4700), "e\u{301}\u{302}", #"x\color{#zz-1}{y}"#,
+                        #"\begin{matrix}a\end{pmatrix}"#, "a}", "\\", #"\1"#,
+                        String(repeating:"{", count:40) + "x" + String(repeating:"}", count:40)]
+        for tex in crashers { XCTAssertNil(MathText.safeTeX(tex), String(tex.prefix(60))) }
+        // colour commands go with their colour, and what they coloured stays: an empty one traps the typesetter
+        XCTAssertEqual(MathText.safeTeX(#"x\textcolor{#FF0000}{}"#), "x {}")
+        XCTAssertEqual(MathText.safeTeX(#"\color{red}{x}+\colorbox{ yellow }{y}"#), " {x}+ {y}")
+        // Unicode a model writes becomes TeX; anything else SwiftMath would drop shows the source
+        XCTAssertEqual(MathText.safeTeX("x≤y−π"), #"x{\leq}y-{\pi}"#)
+        XCTAssertEqual(MathText.safeTeX("x²³+a₁=1°"), #"x^{23}+a_{1}=1^{\circ}"#)
+        XCTAssertEqual(MathText.safeTeX("f′(x)\u{00A0}→ ∞"), #"f^{\prime}(x) {\rightarrow} {\infty}"#)
+        XCTAssertEqual(MathText.safeTeX(#"\text{café} ж"#), #"\text{café} ж"#)
+        XCTAssertNil(MathText.safeTeX("x ⊕ y"))
+        XCTAssertNil(MathText.safeTeX("日本"))
+        XCTAssertNil(MathText.safeTeX(String(repeating:"x", count:MathText.formulaBytes + 1)))
+        for tex in [#"x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}"#, #"\begin{pmatrix}a & b \\ c & d\end{pmatrix}"#, #"\sqrt[3]{x}"#, #"a\\b"#,
+                    #"\begin{cases} 1 & x > 0 \\ 0 & \text{otherwise}\end{cases}"#, #"\left(\frac{a}{b}\right)^2"#, #"{a \over b}"#,
+                    #"\sum_{i=1}^{n} i"#, #"x^{\begin{matrix}1\\2\end{matrix}}"#, #"\int_0^\infty e^{-x}\,dx"#] {
+            XCTAssertEqual(MathText.safeTeX(tex), tex, "ordinary TeX passes unchanged")
+        }
+    }
+
+    /// Review 05 #5: a formula image is never allocated past 4 million pixels.
+    func testFormulaBitmapIsCapped() {
+        XCTAssertEqual(MathText.bitmap(width:200, height:40.2, scale:3).map { [$0.width, $0.height] }, [600, 121])
+        XCTAssertNil(MathText.bitmap(width:5_000, height:9_000, scale:3), "the review's 451-row matrix, about 1.5 GiB")
+        XCTAssertNil(MathText.bitmap(width:2_000, height:1_000, scale:3))
+        XCTAssertNil(MathText.bitmap(width:9_000, height:10, scale:1), "8192 a side")
+        XCTAssertNil(MathText.bitmap(width:.infinity, height:1, scale:2))
+        XCTAssertNil(MathText.bitmap(width:0, height:10, scale:2))
+    }
+
+    /// Review 05 #12: unclosed openers cost one pass, not a scan each.
+    func testUnclosedOpenersScanOnce() {
+        let text = String(repeating:"\\(", count:16_000) + " $x$"
+        let start = Date()
+        XCTAssertEqual(formulas(text), [.formula("x", display:false)])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+    }
+
+    /// Review 05 #14: a price with a leading decimal neither opens nor closes a formula.
+    func testLeadingDecimalPricesStayText() {
+        for plain in ["Pay $.50–$1.00 today", "From $a+$5 on", "Tip $.5 or $2"] { XCTAssertEqual(MathText.segments(plain), [.text(plain)], plain) }
+        XCTAssertEqual(formulas("Costs $.50, and $x$ is math"), [.formula("x", display:false)])
+    }
 }
