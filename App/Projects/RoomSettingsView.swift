@@ -65,6 +65,8 @@ struct RoomSettingsView: View {
                             "Paused: nothing new starts until you resume.")
                 }
             }
+            // Access: your rules here (a thread's are its group chat's); hidden where the server has no Access
+            if !room.id.isEmpty { RoomAccessSection(workspace:workspace,project:project,room:id) }
             if !thread && !threads.isEmpty {
                 Section("Threads") {
                     ForEach(threads) { item in

@@ -50,6 +50,11 @@ struct CoordinatorView: View {
                     }
                 }
             }
+            Section {
+                NavigationLink { ProjectAgentsView(workspace:workspace,project:project) } label: {
+                    LabeledContent("Agents & work",value:ProjectAgents.summary(project))
+                }.accessibilityIdentifier("coordinator-agents")
+            }
             Section { WebFallbackButton(workspace:workspace,page:.coordinator(project.id)) }
         }
         .formStyle(.grouped)
