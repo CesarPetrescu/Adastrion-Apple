@@ -266,7 +266,7 @@ struct ConversationView: View {
                 } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:32)).frame(width:44,height:44) }
                     .keyboardShortcut(.return,modifiers:.command)
                     .buttonStyle(.borderless).accessibilityLabel("Send")
-                    .disabled(draft.empty || stale || draft.conflict || !workspace.connected)
+                    .disabled(draft.empty || stale || draft.conflict || !draft.unreadable.isEmpty || !workspace.connected)
             }
             if workspace.sending.contains(chat.id) { ProgressView("Sending…").controlSize(.small) }
             else if draft.conflict {
@@ -279,6 +279,13 @@ struct ConversationView: View {
             if draft.holding {
                 Label("Added after this message is delivered: " + (draft.heldText.isEmpty ? "shared files" : draft.heldText),systemImage:"tray")
                     .font(.caption).lineLimit(2).foregroundStyle(.secondary)
+            }
+            if !draft.unreadable.isEmpty {
+                HStack {
+                    Label("Can't read \(draft.unreadable.joined(separator:", ")) on this device yet. Send waits for it.",
+                          systemImage:"exclamationmark.triangle").font(.caption).lineLimit(2)
+                    Button("Remove") { workspace.removeUnreadable(chat) }.font(.caption)
+                }.accessibilityIdentifier("unreadable-files")
             }
         }
         .disabled(workspace.sending.contains(chat.id))

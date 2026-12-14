@@ -25,8 +25,8 @@ final class DraftSnapshotTests: XCTestCase {
         draft.updateText("Read this file",revision:nil)
         draft.files = [DraftFile(name:"notes",data:Data([1,2]),image:false)]
         let snapshot = DraftSnapshot(origin:origin,user:"one",client:"phone",drafts:["a":draft,"b":PromptDraft()])
-        XCTAssertEqual(snapshot.restore(origin:origin,user:"one",client:"phone")?.count,0)
-        // the text is kept for its files (DraftFolder); without them the draft is not restored at all
+        // without its file (no DraftFolder here) the draft comes back waiting for it, never sent without it
+        XCTAssertEqual(snapshot.restore(origin:origin,user:"one",client:"phone")?.mapValues(\.unreadable),["a":["notes"]])
         XCTAssertTrue(String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self).contains("Read this file"))
     }
 }
