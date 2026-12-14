@@ -4,99 +4,86 @@ import Charts
 import WebKit
 import AdastrionClient
 
-/// A generated visual (show_ui) drawn with native views. Inputs, tabs and quizzes change only this view;
-/// a choice fills the composer. A canvas block runs in an offline, sandboxed web view.
+/// A generated visual (show_ui) drawn with native views. Inputs recompute every {{formula}}, named value and chart here;
+/// tabs and quizzes change only this view; a choice fills the composer. A canvas block runs in an offline, sandboxed web view.
 struct VisualView: View {
     let spec: Record
     var choose: (String) -> Void = { _ in }
+    /// Inputs the user changed, by id; shared by every block, also those inside tabs and columns.
+    @State private var touched: Formula.Env = [:]
 
     var body: some View {
+        let live = Live(env:Formula.environment(spec,touched:touched)) { touched[$0] = $1 }
+        let title = live.show(spec.fields["title"])
         VStack(alignment:.leading,spacing:12) {
-            if !spec.text("title").isEmpty { Text(spec.text("title")).font(.headline) }
-            VisualBlocks(blocks:spec.records("blocks"),choose:choose)
-            if live(spec.fields) {
-                Label("Values that are calculated from inputs show their formulas here. Open the chat on the web to calculate them.",systemImage:"function")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            if !title.isEmpty { Text(title).font(.headline) }
+            VisualBlocks(blocks:spec.records("blocks"),live:live,choose:choose)
         }
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
         .background(.quaternary.opacity(0.35),in:RoundedRectangle(cornerRadius:12))
     }
+}
 
-    // ponytail: no formula engine; formulas and file-backed blocks are flagged instead of evaluated.
-    private func live(_ value: Any) -> Bool {
-        if let text = value as? String { return text.contains("{{") }
-        if let list = value as? [Any] { return list.contains { live($0) } }
-        if let object = value as? [String:Any] {
-            if object["source"] != nil || object["fn"] != nil || object["type"] as? String == "input" { return true }
-            return object.values.contains { live($0) }
-        }
-        return false
-    }
+/// The values formulas see (inputs and named values), and how an input changes them.
+private struct Live {
+    let env: Formula.Env
+    let set: (String, Formula.Value) -> Void
+    func show(_ field: Any?) -> String { Formula.show(field,env) }
 }
 
 private struct VisualBlocks: View {
     let blocks: [Record]
+    let live: Live
     let choose: (String) -> Void
     var body: some View {
-        ForEach(blocks.indices,id:\.self) { i in VisualBlock(block:blocks[i],choose:choose) }
+        ForEach(blocks.indices,id:\.self) { i in VisualBlock(block:blocks[i],live:live,choose:choose) }
     }
 }
 
+/// A table cell or chart label without formulas: numbers as formatNumber shows them, JSON true/false as Yes/No
+/// (literal 0 and 1 stay numbers).
 private func cell(_ value: Any?) -> String {
-    switch value ?? NSNull() {
-    case let text as String: text
-    case let flag as Bool: flag ? "Yes" : "No"
-    case let number as NSNumber: number.stringValue
-    default: ""
-    }
+    guard let v = Formula.value(value) else { return "" }
+    return (try? Formula.display(v)) ?? "—"
+}
+
+private func numberValue(_ v: Formula.Value?) -> Double? {
+    if case .number(let n)? = v { return n }
+    return nil
+}
+
+private func textValue(_ v: Formula.Value?) -> String {
+    if case .text(let s)? = v { return s }
+    return ""
 }
 
 private struct VisualBlock: View {
     let block: Record
+    let live: Live
     let choose: (String) -> Void
     @State private var tab = 0
     @State private var answers: [Int:Int] = [:]
     @State private var copied = false
-    @State private var number = 0.0
-    @State private var on = false
-    @State private var option = ""
 
     var body: some View {
         switch block.text("type") {
-        case "text": markdown(block.text("text"))
+        case "text": markdown(live.show(block.fields["text"]))
         case "callout":
+            let title = live.show(block.fields["title"])
             VStack(alignment:.leading,spacing:4) {
-                if !block.text("title").isEmpty { Text(block.text("title")).font(.subheadline.bold()) }
-                markdown(block.text("text"))
+                if !title.isEmpty { Text(title).font(.subheadline.bold()) }
+                markdown(live.show(block.fields["text"]))
             }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
             .background(tone.opacity(0.15),in:RoundedRectangle(cornerRadius:10))
         case "stats":
             LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.leading)],alignment:.leading,spacing:10) {
-                ForEach(block.records("items").indices,id:\.self) { i in
-                    let item = block.records("items")[i]
-                    VStack(alignment:.leading,spacing:2) {
-                        Text(item.text("label")).font(.caption).foregroundStyle(.secondary)
-                        Text(cell(item.fields["value"])).font(.title3.bold())
-                        if !item.text("note").isEmpty { Text(item.text("note")).font(.caption2) }
-                    }
-                }
+                ForEach(block.records("items").indices,id:\.self) { i in stat(block.records("items")[i]) }
             }
         case "table": table
-        case "chart": VisualChart(block:block)
+        case "chart": VisualChart(block:block,live:live)
         case "steps":
             VStack(alignment:.leading,spacing:8) {
-                ForEach(block.records("items").indices,id:\.self) { i in
-                    let item = block.records("items")[i]
-                    HStack(alignment:.top) {
-                        Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
-                        VStack(alignment:.leading,spacing:2) {
-                            Text(item.text("title")).bold()
-                            if !item.text("text").isEmpty { markdown(item.text("text")) }
-                            if !item.text("meta").isEmpty { Text(item.text("meta")).font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                }
+                ForEach(block.records("items").indices,id:\.self) { i in step(block.records("items")[i],i) }
             }
         case "tabs":
             let tabs = block.records("tabs")
@@ -104,7 +91,7 @@ private struct VisualBlock: View {
                 Picker("Tab",selection:$tab) {
                     ForEach(tabs.indices,id:\.self) { Text(tabs[$0].text("label")).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
-                if tabs.indices.contains(tab) { VisualBlocks(blocks:tabs[tab].records("blocks"),choose:choose) }
+                if tabs.indices.contains(tab) { VisualBlocks(blocks:tabs[tab].records("blocks"),live:live,choose:choose) }
             }
         case "columns":
             ViewThatFits(in:.horizontal) {
@@ -120,9 +107,10 @@ private struct VisualBlock: View {
                 }
             }
         case "copy":
+            let text = live.show(block.fields["text"])
             VStack(alignment:.leading,spacing:6) {
-                Text(verbatim:block.text("text")).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
-                Button(copied ? "Copied" : block.text("label","Copy"),systemImage:"doc.on.doc") { copyText(block.text("text")); copied = true }
+                Text(verbatim:text).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
+                Button(copied ? "Copied" : block.text("label","Copy"),systemImage:"doc.on.doc") { copyText(text); copied = true }
             }
         case "quiz":
             VStack(alignment:.leading,spacing:12) {
@@ -151,19 +139,43 @@ private struct VisualBlock: View {
             .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
     }
 
+    private func stat(_ item: Record) -> some View {
+        let note = live.show(item.fields["note"])
+        return VStack(alignment:.leading,spacing:2) {
+            Text(live.show(item.fields["label"])).font(.caption).foregroundStyle(.secondary)
+            Text(live.show(item.fields["value"])).font(.title3.bold())
+            if !note.isEmpty { Text(note).font(.caption2) }
+        }
+    }
+
+    private func step(_ item: Record, _ i: Int) -> some View {
+        let text = live.show(item.fields["text"]), meta = live.show(item.fields["meta"])
+        return HStack(alignment:.top) {
+            Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+            VStack(alignment:.leading,spacing:2) {
+                Text(live.show(item.fields["title"])).bold()
+                if !text.isEmpty { markdown(text) }
+                if !meta.isEmpty { Text(meta).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
     @ViewBuilder private var columns: some View {
         ForEach(block.records("columns").indices,id:\.self) { i in
             let column = block.records("columns")[i]
+            let title = live.show(column.fields["title"])
             VStack(alignment:.leading,spacing:8) {
-                if !column.text("title").isEmpty { Text(column.text("title")).font(.subheadline.bold()) }
-                VisualBlocks(blocks:column.records("blocks"),choose:choose)
+                if !title.isEmpty { Text(title).font(.subheadline.bold()) }
+                VisualBlocks(blocks:column.records("blocks"),live:live,choose:choose)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
     }
 
     private var table: some View {
-        let heads = (block.fields["columns"] as? [Any] ?? []).map { cell($0) }
-        let rows = (block.fields["rows"] as? [[Any]] ?? []).map { $0.map { cell($0) } }
+        let file = block.fields["source"] != nil
+        let heads = (block.fields["columns"] as? [Any] ?? []).map { file ? cell($0) : live.show($0) }
+        let rows = (block.fields["rows"] as? [[Any]] ?? []).map { $0.map { live.show($0) } }
+        let caption = live.show(block.fields["caption"])
         return VStack(alignment:.leading,spacing:4) {
             ScrollView(.horizontal) {
                 Grid(alignment:.leading,horizontalSpacing:14,verticalSpacing:6) {
@@ -174,24 +186,29 @@ private struct VisualBlock: View {
                     }
                 }
             }
-            if !block.text("caption").isEmpty { Text(block.text("caption")).font(.caption).foregroundStyle(.secondary) }
+            if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary) }
+            if file { fileNote("This table reads a workspace file. Open the chat on the web to see it.") }
         }
     }
 
     @ViewBuilder private var input: some View {
-        let label = block.text("label") + (block.text("unit").isEmpty ? "" : " (\(block.text("unit")))")
+        let label = block.text("label"), id = block.text("id")
         switch block.text("kind") {
-        case "toggle": Toggle(label,isOn:$on).onAppear { on = block.flag("value") }
+        case "toggle":
+            Toggle(label,isOn:Binding<Bool>(get:{ live.env[id] == Formula.Value.bool(true) },set:{ live.set(id,.bool($0)) }))
         case "select":
-            Picker(label,selection:$option) {
-                ForEach(block.strings("options"),id:\.self) { Text($0).tag($0) }
-            }.onAppear { option = block.text("value",block.strings("options").first ?? "") }
+            let options = Formula.options(block)
+            Picker(label,selection:Binding<String>(get:{ textValue(live.env[id]) },set:{ live.set(id,.text($0)) })) {
+                ForEach(options.indices,id:\.self) { Text(options[$0].label).tag(options[$0].value) }
+            }
         default:
             if let numbers = NumberInput(block) {
+                let n = numberValue(live.env[id]) ?? numbers.value
+                let value = Binding<Double>(get:{ n },set:{ live.set(id,.number(numbers.settle($0))) })
                 VStack(alignment:.leading) {
-                    if block.text("kind") == "slider" { Slider(value:$number,in:numbers.range,step:numbers.step) { Text(label) } }
-                    Stepper("\(label): \(number.formatted())",value:$number,in:numbers.range,step:numbers.step)
-                }.onAppear { number = numbers.value }
+                    if block.text("kind") == "slider" { Slider(value:value,in:numbers.range,step:numbers.step) { Text(label) } }
+                    Stepper("\(label): \(Formula.withUnit(n,block.text("unit")))",value:value,in:numbers.range,step:numbers.step)
+                }
             } else {
                 Label("\(label): this input's numbers are invalid.",systemImage:"exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
             }
@@ -212,49 +229,83 @@ private struct VisualBlock: View {
     }
 }
 
+/// Workspace files (a block's "source") are read on the web only.
+private func fileNote(_ text: String) -> some View {
+    Label(text,systemImage:"doc.text").font(.caption).foregroundStyle(.secondary)
+}
+
 private struct VisualChart: View {
     let block: Record
+    let live: Live
     private struct Point: Identifiable { let id: Int; let series: String; let x: String; let xValue: Double; let y: Double }
-    private var points: [Point] {
+
+    /// Points with the current values; `categories` when a "values" series puts them on the chart's labels.
+    private var model: (points: [Point], categories: Bool) {
         let labels = (block.fields["labels"] as? [Any] ?? []).map { cell($0) }
-        var out: [Point] = []
+        var out: [Point] = [], categories = false
         for series in block.records("series") {
             let name = series.text("name")
-            for (i, value) in (series.fields["values"] as? [Any] ?? []).enumerated() {
-                if let y = (value as? NSNumber)?.doubleValue, labels.indices.contains(i) {
-                    out.append(Point(id:out.count,series:name,x:labels[i],xValue:Double(i),y:y))
+            if let values = series.fields["values"] as? [Any] {
+                categories = true
+                for (i, value) in values.prefix(labels.count).enumerated() {
+                    if let y = Formula.number(value,live.env) { out.append(Point(id:out.count,series:name,x:labels[i],xValue:Double(i),y:y)) }
                 }
-            }
-            for pair in series.fields["points"] as? [[Any]] ?? [] where pair.count == 2 {
-                if let x = (pair[0] as? NSNumber)?.doubleValue, let y = (pair[1] as? NSNumber)?.doubleValue {
-                    out.append(Point(id:out.count,series:name,x:cell(pair[0]),xValue:x,y:y))
+            } else if let fn = series.fields["fn"] as? String {
+                for p in Formula.curve(fn,domain:block.object("domain"),live.env) {
+                    out.append(Point(id:out.count,series:name,x:cell(p.x),xValue:p.x,y:p.y))
+                }
+            } else {
+                for case let pair as [Any] in series.fields["points"] as? [Any] ?? [] where pair.count == 2 {
+                    if let x = Formula.number(pair[0],live.env), let y = Formula.number(pair[1],live.env) {
+                        out.append(Point(id:out.count,series:name,x:cell(x),xValue:x,y:y))
+                    }
                 }
             }
         }
-        return out
+        return (out, categories)
     }
 
     var body: some View {
-        let kind = block.text("kind","bar"), data = points
+        let kind = block.text("kind","bar"), data = model, unit = block.text("unit")
+        let numeric = kind == "scatter" || (!data.categories && (kind == "line" || kind == "area"))
+        let title = live.show(block.fields["title"])
         VStack(alignment:.leading,spacing:6) {
-            if !block.text("title").isEmpty { Text(block.text("title")).font(.subheadline.bold()) }
-            if data.isEmpty { Text("This chart is calculated from formulas or a file.").font(.caption).foregroundStyle(.secondary) }
+            if !title.isEmpty { Text(title).font(.subheadline.bold()) }
+            if block.fields["source"] != nil { fileNote("This chart reads a workspace file. Open the chat on the web to see it.") }
+            else if data.points.isEmpty { Text("No data to chart with these values.").font(.caption).foregroundStyle(.secondary) }
             else {
                 let x = block.text("xLabel","X"), y = block.text("yLabel","Value")
-                Chart(data) { p in
-                    if kind == "pie" {
-                        SectorMark(angle:.value(y,p.y)).foregroundStyle(by:.value("Label",p.x))
-                    } else if kind == "line" {
-                        LineMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
-                    } else if kind == "area" {
-                        AreaMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
-                    } else if kind == "scatter" {
-                        PointMark(x:.value(x,p.xValue),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
-                    } else {
-                        BarMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
-                    }
-                }.frame(height:220)
+                if kind == "pie" {
+                    Chart(data.points) { p in SectorMark(angle:.value(y,p.y)).foregroundStyle(by:.value("Label",p.x)) }.frame(height:220)
+                } else {
+                    Chart(data.points) { p in mark(p,kind:kind,numeric:numeric,x:x,y:y) }
+                        .chartYAxis {
+                            AxisMarks { value in
+                                AxisGridLine()
+                                AxisTick()
+                                AxisValueLabel { Text(Formula.withUnit(value.as(Double.self) ?? 0,unit)) }
+                            }
+                        }
+                        .frame(height:220)
+                }
             }
+        }
+    }
+
+    /// Line, area, scatter or bar marks; x is numeric for scatter, and for line and area charts without labels.
+    @ChartContentBuilder private func mark(_ p: Point, kind: String, numeric: Bool, x: String, y: String) -> some ChartContent {
+        if numeric && kind == "line" {
+            LineMark(x:.value(x,p.xValue),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
+        } else if numeric && kind == "area" {
+            AreaMark(x:.value(x,p.xValue),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
+        } else if numeric {
+            PointMark(x:.value(x,p.xValue),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
+        } else if kind == "line" {
+            LineMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
+        } else if kind == "area" {
+            AreaMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
+        } else {
+            BarMark(x:.value(x,p.x),y:.value(y,p.y)).foregroundStyle(by:.value("Series",p.series))
         }
     }
 }

@@ -54,11 +54,18 @@ public struct NumberInput: Equatable {
             guard let number = (raw as? NSNumber)?.doubleValue, number.isFinite else { return nil }
             n[key] = number
         }
-        let step = n["step"] ?? 1
-        guard let value = n["value"], step > 0, block.text("kind") != "slider" || (n["min"] != nil && n["max"] != nil) else { return nil }
+        let slider = block.text("kind") == "slider"
+        guard let value = n["value"], n["step"].map({ $0 > 0 }) ?? true, !slider || (n["min"] != nil && n["max"] != nil) else { return nil }
         let low = n["min"] ?? -.greatestFiniteMagnitude, high = n["max"] ?? .greatestFiniteMagnitude
         guard low < high, low <= value, value <= high else { return nil }
-        (self.value, self.step, range) = (value, step, low...high)
+        (self.value, self.step, range) = (value, n["step"] ?? (slider && high - low <= 2 ? 0.01 : 1), low...high)
+    }
+
+    /// A changed value on the input's grid: a whole number of steps (float noise dropped at 12 significant digits), within the range.
+    public func settle(_ v: Double) -> Double {
+        let steps = (v / step).rounded(.down), whole = v / step - steps >= 0.5 ? steps + 1 : steps
+        let clean = Double(String(format: "%.11e", whole * step)) ?? whole * step
+        return min(max(clean, range.lowerBound), range.upperBound)
     }
 }
 
