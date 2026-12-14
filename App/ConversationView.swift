@@ -385,8 +385,7 @@ private struct FormattedText: View {
                         .textSelection(.enabled).padding(12)
                 }.background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:12))
             } else if !part.isEmpty {
-                Text((try? AttributedString(markdown:part, options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(part))
-                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                MathMarkdown(text:part)
             }
         }
     }
