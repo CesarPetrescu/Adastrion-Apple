@@ -3,11 +3,12 @@ import SwiftUI
 import AdastrionClient
 
 private enum Sheet: Identifiable {
-    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library, team, tools, link(String), inbox
+    case create(String?), computers, modify(Record), newProject, preferences, projects, manage(Record), library, team, tools, link(String), inbox, temporary
     var id: String {
         switch self {
         case .link: "link"
         case .inbox: "inbox"
+        case .temporary: "temporary"
         case .tools: "tools"
         case .team: "team"
         case .library: "library"
@@ -127,7 +128,8 @@ struct ClientView: View {
                 case .manage(let group): ProjectEditor(workspace: workspace, group: group)
                 case .preferences: PreferencesView(workspace: workspace)
                 case .create(let projectID):
-                    ChatForm(workspace: workspace, projectID: projectID, chat: nil, createProject: false, done: finish)
+                    ChatForm(workspace: workspace, projectID: projectID, chat: nil, createProject: false, done: finish, temporary: { sheet = .temporary })
+                case .temporary: TemporaryView(workspace: workspace)
                 case .modify(let chat):
                     ChatForm(workspace: workspace, projectID: chat.text("projectId"), chat: chat, createProject: false, done: finish)
                 case .newProject:
@@ -434,6 +436,8 @@ struct ChatForm: View {
     let chat: Record?
     let createProject: Bool
     let done: (Record?) -> Void
+    /// A new chat's form offers a temporary one instead (nothing saved, nothing in recents).
+    var temporary: (() -> Void)? = nil
     @State private var name = ""
     @State private var mode = "chat"
     @State private var engine = "pi"
@@ -486,6 +490,11 @@ struct ChatForm: View {
                     }
                 }
                 if chat?.isCode != true { Toggle("Use memory",isOn:$memory) }
+            }
+            if let temporary {
+                Section {
+                    Button("Start a temporary chat",systemImage:"timer",action:temporary).accessibilityIdentifier("temporary-chat")
+                } footer: { Text("Stays out of your history and recents. It is deleted when you leave it.") }
             }
         }
         .formStyle(.grouped)
