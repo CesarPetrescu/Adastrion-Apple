@@ -26,6 +26,7 @@ final class DraftSnapshotTests: XCTestCase {
         draft.files = [DraftFile(name:"notes",data:Data([1,2]),image:false)]
         let snapshot = DraftSnapshot(origin:origin,user:"one",client:"phone",drafts:["a":draft,"b":PromptDraft()])
         XCTAssertEqual(snapshot.restore(origin:origin,user:"one",client:"phone")?.count,0)
-        XCTAssertFalse(String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self).contains("Read this file"))
+        // the text is kept for its files (DraftFolder); without them the draft is not restored at all
+        XCTAssertTrue(String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self).contains("Read this file"))
     }
 }

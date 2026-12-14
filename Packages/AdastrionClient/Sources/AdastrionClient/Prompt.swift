@@ -2,16 +2,103 @@
 import Foundation
 
 public struct DraftFile: Identifiable {
-    public let id = UUID()
+    public let id: UUID
     public let name: String
     public let data: Data
     public let image: Bool
     public var uploadedName: String?
     public init(name: String, data: Data, image: Bool) {
+        self.init(id: UUID(), name: name, data: data, image: image)
+    }
+    init(id: UUID, name: String, data: Data, image: Bool, uploadedName: String? = nil) {
+        self.id = id
         self.name = name
         self.data = data
         self.image = image
+        self.uploadedName = uploadedName
     }
+}
+
+/// Draft attachments on this device, `<root>/<client>/<chat>/<file id>`, beside the text snapshot that names them.
+/// The snapshot carries the owner binding (origin, user, client): only it reads them back, and a file no draft
+/// holds any more (sent and confirmed, cleared, another chat's) is removed at the next save.
+public struct DraftFolder {
+    let root: URL
+    let folder: URL
+    public init?(root: URL, client: String) {
+        guard UUID(uuidString: client) != nil else { return nil }
+        self.root = root
+        folder = root.appendingPathComponent(client, isDirectory: true)
+    }
+
+    private func url(_ chat: String, _ file: UUID) -> URL? {
+        guard UUID(uuidString: chat) != nil else { return nil }
+        return folder.appendingPathComponent(chat, isDirectory: true).appendingPathComponent(file.uuidString)
+    }
+
+    /// Writes the drafts' files (held ones too) that are not on disk yet. Call before saving the snapshot.
+    public func write(_ drafts: [String: PromptDraft]) throws {
+        let manager = FileManager.default
+        for (chat, draft) in drafts where !draft.empty {
+            for file in draft.files + draft.heldFiles {
+                guard let url = url(chat, file.id), !manager.fileExists(atPath: url.path) else { continue }
+                if !manager.fileExists(atPath: root.path) {
+                    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+                    #if canImport(Darwin)
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true // like the Keychain snapshot: this device only
+                    var excluded = root
+                    try? excluded.setResourceValues(values)
+                    #endif
+                }
+                try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                #if os(iOS)
+                try file.data.write(to: url, options: [.atomic, .completeFileProtection])
+                #else
+                try file.data.write(to: url, options: .atomic)
+                #endif
+            }
+        }
+    }
+
+    /// Removes every file these drafts don't hold, and other sign-ins' folders. Call after the snapshot is saved.
+    public func prune(keeping drafts: [String: PromptDraft]) {
+        let manager = FileManager.default
+        for other in (try? manager.contentsOfDirectory(atPath: root.path)) ?? [] where other != folder.lastPathComponent {
+            try? manager.removeItem(at: root.appendingPathComponent(other))
+        }
+        for chat in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let dir = folder.appendingPathComponent(chat, isDirectory: true)
+            let kept = drafts[chat].map { Set(($0.empty ? [] : $0.files + $0.heldFiles).map(\.id.uuidString)) } ?? []
+            let names = (try? manager.contentsOfDirectory(atPath: dir.path)) ?? []
+            for name in names where !kept.contains(name) { try? manager.removeItem(at: dir.appendingPathComponent(name)) }
+            if kept.isEmpty { try? manager.removeItem(at: dir) }
+        }
+    }
+
+    func read(_ chat: String, _ file: UUID) -> Data? { url(chat, file).flatMap { try? Data(contentsOf: $0) } }
+
+    /// Signing out, or turning saved drafts off: every draft file of every sign-in.
+    public static func clear(root: URL) { try? FileManager.default.removeItem(at: root) }
+}
+
+/// A project group composer's unsent message: its text, request key, the post it replies to and the file it
+/// staged at Core. Kept with the chat drafts, under the same owner binding.
+public struct GroupDraft: Codable, Sendable {
+    public let text: String
+    public let key: String
+    private let reply: Data?
+    private let staged: Data?
+    public init(text: String, key: String, reply: Record?, staged: Record?) {
+        self.text = text
+        self.key = key
+        self.reply = reply.flatMap { try? JSONSerialization.data(withJSONObject: $0.fields) }
+        self.staged = staged.flatMap { try? JSONSerialization.data(withJSONObject: $0.fields) }
+    }
+    public var replyTo: Record? { reply.flatMap { try? Record(data: $0) } }
+    public var file: Record? { staged.flatMap { try? Record(data: $0) } }
+    /// A reply target alone is no message.
+    public var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && staged == nil }
 }
 
 public struct Controller {
@@ -176,10 +263,16 @@ public struct PromptDraft {
     }
 }
 
-/// A session-scoped text snapshot. An attachment draft is excluded as a whole,
-/// since retrying the same request without its files would change the message.
-/// A posted draft keeps its attempt, so a send after a relaunch repeats the same payload.
+/// A session-scoped snapshot of the drafts: text here, file bytes in a `DraftFolder` (named by id). A draft whose files
+/// can't all be read back is left out as a whole, since retrying the same request without its files would change the
+/// message. A posted draft keeps its attempt, so a send after a relaunch repeats the same payload.
 public struct DraftSnapshot: Codable, Sendable {
+    fileprivate struct SavedFile: Codable {
+        let id: String
+        let name: String
+        let image: Bool
+        let uploaded: String?
+    }
     fileprivate struct Saved: Codable {
         let text: String
         let key: String
@@ -189,37 +282,65 @@ public struct DraftSnapshot: Codable, Sendable {
         var held: String?
         var unresolved: String?
         var conflict: Bool?
+        var files: [SavedFile]?
+        var heldFiles: [SavedFile]?
     }
     private let origin: String
     private let user: String
     private let client: String
     private let entries: [String:Saved]
+    private let groups: [String:GroupDraft]?
 
-    public init(origin: Origin, user: String, client: String, drafts: [String:PromptDraft]) {
+    public init(origin: Origin, user: String, client: String, drafts: [String:PromptDraft], groups: [String:GroupDraft] = [:]) {
         self.origin = origin.url.absoluteString
         self.user = user
         self.client = client
+        func saved(_ files: [DraftFile]) -> [SavedFile]? {
+            files.isEmpty ? nil : files.map { SavedFile(id:$0.id.uuidString,name:$0.name,image:$0.image,uploaded:$0.uploadedName) }
+        }
         entries = drafts.compactMapValues { draft in
-            guard !draft.empty, draft.files.isEmpty else { return nil }
+            guard !draft.empty else { return nil }
             return Saved(text:draft.text,key:draft.key,revision:draft.revision,followUp:draft.followUp,
                          attempt:draft.attempt,held:draft.heldText.isEmpty ? nil : draft.heldText,
-                         unresolved:draft.unresolved,conflict:draft.conflict ? true : nil)
+                         unresolved:draft.unresolved,conflict:draft.conflict ? true : nil,
+                         files:saved(draft.files),heldFiles:saved(draft.heldFiles))
         }
+        let kept = groups.filter { !$0.value.empty }
+        self.groups = kept.isEmpty ? nil : kept
     }
 
-    public func restore(origin: Origin, user: String, client: String) -> [String:PromptDraft]? {
-        guard self.origin == origin.url.absoluteString, self.user == user, self.client == client,
-              !user.isEmpty, !client.isEmpty else { return nil }
-        return entries.compactMapValues { saved in
-            guard UUID(uuidString:saved.key) != nil else { return nil }
-            return PromptDraft(restoring:saved)
+    private func owned(origin: Origin, user: String, client: String) -> Bool {
+        self.origin == origin.url.absoluteString && self.user == user && self.client == client && !user.isEmpty && !client.isEmpty
+    }
+
+    public func restore(origin: Origin, user: String, client: String, files: DraftFolder? = nil) -> [String:PromptDraft]? {
+        guard owned(origin:origin, user:user, client:client) else { return nil }
+        var drafts: [String:PromptDraft] = [:]
+        for (chat, saved) in entries where UUID(uuidString:saved.key) != nil {
+            func load(_ list: [SavedFile]?) -> [DraftFile]? {
+                var loaded: [DraftFile] = []
+                for file in list ?? [] {
+                    guard let id = UUID(uuidString:file.id), let data = files?.read(chat, id) else { return nil }
+                    loaded.append(DraftFile(id:id, name:file.name, data:data, image:file.image, uploadedName:file.uploaded))
+                }
+                return loaded
+            }
+            guard let attached = load(saved.files), let held = load(saved.heldFiles) else { continue }
+            drafts[chat] = PromptDraft(restoring:saved, files:attached, held:held)
         }
+        return drafts
+    }
+
+    public func restoreGroups(origin: Origin, user: String, client: String) -> [String:GroupDraft] {
+        owned(origin:origin, user:user, client:client) ? groups ?? [:] : [:]
     }
 }
 
 private extension PromptDraft {
-    init(restoring saved: DraftSnapshot.Saved) {
+    init(restoring saved: DraftSnapshot.Saved, files attached: [DraftFile], held: [DraftFile]) {
         self.init()
+        files = attached
+        heldFiles = held
         text = saved.text
         key = saved.key
         revision = saved.revision

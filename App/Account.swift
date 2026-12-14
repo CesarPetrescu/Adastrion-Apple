@@ -51,8 +51,15 @@ enum Vault {
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary,nil) == errSecSuccess
     }
+    /// Draft attachments (`DraftFolder`): the app's own Application Support, not Keychain or the App Group.
+    static var draftRoot: URL {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Adastrion",isDirectory:true)
+            .appendingPathComponent("Drafts",isDirectory:true)
+    }
     static func clear() {
         _ = writeDrafts(nil)
+        DraftFolder.clear(root:draftRoot)
         SecItemDelete(query as CFDictionary)
     }
     static func save(_ value: Credentials) -> Bool {
@@ -114,6 +121,7 @@ final class Account {
             let response = try await CoreAPI(origin: origin, cookie: credentials.token, configuration: probe).call("/api/auth/me")
             try activate(CoreAPI(origin: origin, cookie: credentials.token), response, credentials)
             workspace?.storeDrafts = Vault.writeDrafts
+            workspace?.draftFiles = DraftFolder(root:Vault.draftRoot,client:credentials.client)
             if let snapshot = saved.1 { workspace?.restoreDrafts(snapshot) }
         } catch {
             if (error as? CoreError)?.status == 401 {
@@ -141,6 +149,7 @@ final class Account {
             try activate(CoreAPI(origin: origin, cookie: token), response, credentials)
             if Vault.save(credentials) {
                 workspace?.storeDrafts = Vault.writeDrafts
+                workspace?.draftFiles = DraftFolder(root:Vault.draftRoot,client:credentials.client)
             } else {
                 workspace?.error = "Keychain is unavailable for this build. You can continue, but will need to sign in again on launch."
             }
