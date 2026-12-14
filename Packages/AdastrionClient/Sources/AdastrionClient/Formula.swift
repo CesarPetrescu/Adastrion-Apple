@@ -39,14 +39,16 @@ public enum Formula {
 
     /// Replaces each {{formula}} in text with its value; a failing formula shows "—".
     public static func interpolate(_ text: String, _ env: Env) -> String {
-        var out = "", rest = text[...]
+        var out = "", rest = text[...], filled = false
         while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
+            filled = true
             out += rest[..<open.lowerBound]
             out += (try? display(eval(parse(String(rest[open.upperBound..<close.lowerBound])), env))) ?? "—"
             guard out.utf8.count <= textBytes else { return "—" }
             rest = rest[close.upperBound...]
         }
-        return out + rest
+        out += rest
+        return filled && out.utf8.count > textBytes ? "—" : out
     }
 
     /// A text field with its {{formulas}} filled in; a plain number or yes/no shows as its value. Empty otherwise.
@@ -118,8 +120,9 @@ public enum Formula {
 
     // MARK: Specs
 
-    /// Inputs plus the named values computed from them in dependency order. A failing or circular value, or one
-    /// named like an input, is left out (so formulas using it show "—") and listed in `failed`.
+    /// Inputs plus the named values computed from them in dependency order (by name among the ready ones, so the result
+    /// never depends on hashing). A failing or circular value, one named like an input, or text past the shared budget
+    /// is left out (so formulas using it show "—") and listed in `failed`; numbers and yes/no never use the budget.
     public static func values(_ formulas: [String: Any], _ inputs: Env) -> (env: Env, failed: Set<String>) {
         var env = inputs, failed = Set<String>(), pending: [String: Node] = [:], bytes = 0
         for (name, source) in formulas {
@@ -128,12 +131,16 @@ public enum Formula {
         var progress = true
         while progress && !pending.isEmpty {
             progress = false
-            for (name, node) in pending where names(node).allSatisfy({ $0 == name || pending[$0] == nil }) {
+            for name in pending.keys.sorted() {
+                guard let node = pending[name], names(node).allSatisfy({ $0 == name || pending[$0] == nil }) else { continue }
                 pending[name] = nil
                 progress = true
                 guard let v = try? eval(node, env) else { failed.insert(name); continue }
-                if case .text(let text) = v { bytes += text.utf8.count }
-                if bytes <= valueBytes { env[name] = v } else { failed.insert(name) }
+                if case .text(let text) = v {
+                    guard bytes + text.utf8.count <= valueBytes else { failed.insert(name); continue }
+                    bytes += text.utf8.count
+                }
+                env[name] = v
             }
         }
         return (env, failed.union(pending.keys))

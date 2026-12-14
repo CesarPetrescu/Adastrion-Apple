@@ -148,4 +148,24 @@ final class FormulaTests: XCTestCase {
         XCTAssertEqual(points, 501)
         XCTAssertLessThan(once * 10, perPoint)
     }
+
+    /// Verify 05 #3: the text after the last formula counts toward the cap too.
+    func testTextAfterTheLastFormulaCounts() {
+        let env: Formula.Env = ["v13": .text(String(repeating: "x", count: 65_536))]
+        XCTAssertEqual(Formula.interpolate("{{v13}}!", env), "—")
+        XCTAssertEqual(Formula.interpolate("{{v13}}", env).utf8.count, 65_536)
+    }
+
+    /// Verify 05 new 2: text past the budget fails alone; numbers never use it, and the result is the same every time.
+    func testTextBudgetSparesNumbersAndIsStable() {
+        var formulas: [String: Any] = ["v0": "'abcdefgh'", "ready": "v13 != '' ? 1 : 0", "score": "ready + 6"]
+        for n in 1...13 { formulas["v\(n)"] = "v\(n - 1) + v\(n - 1)" }
+        for n in 1...5 { formulas["a\(n)"] = "v13" }   // 128 KiB of chain plus 5 × 64 KiB: past 256 KiB
+        for _ in 0..<50 {
+            let (env, failed) = Formula.values(formulas, [:])
+            XCTAssertEqual(env["ready"], .number(1))
+            XCTAssertEqual(env["score"], .number(7))
+            XCTAssertEqual(failed, ["a3", "a4", "a5"])
+        }
+    }
 }
