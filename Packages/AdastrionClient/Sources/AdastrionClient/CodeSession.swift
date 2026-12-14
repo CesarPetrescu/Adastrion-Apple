@@ -89,10 +89,12 @@ public struct DeliveryRow: Identifiable {
     public let note: String?
     /// A prompt the device has not confirmed yet: the screen reads again while one waits.
     public let waiting: Bool
+    /// Core would take a retry now: the device is not signed out and no new boot waits to be resumed.
+    var retryable = true
     public var id: String { command.id }
-    /// Failed or in review: Dismiss is offered, and Retry after review for a message.
+    /// Failed or in review: Dismiss is offered, and Retry after review for a message Core would send.
     public var review: Bool { ["failed", "recovery"].contains(command.text("state")) }
-    public var retry: Bool { review && command.text("kind") == "prompt" }
+    public var retry: Bool { review && command.text("kind") == "prompt" && retryable }
 }
 
 /// A diff page's line with its old and new numbers.
@@ -249,6 +251,15 @@ public enum CodeSession {
         }
     }
 
+    /// Whether Stop is offered: a run, a message on its way, a stop the device has not confirmed, or a history Core cannot
+    /// show (so a queued message may be hidden); never for a signed-out device or a work item's run.
+    public static func canStop(_ chat: Record, running: Bool, stopUnconfirmed: Bool, historyUnavailable: Bool, rows: [DeliveryRow]) -> Bool {
+        let ex = chat.execution
+        guard chat.isCode, chat.text("workItemId").isEmpty, connection(ex) != "revoked" else { return false }
+        return running || chat.text("status") == "running" || stopUnconfirmed || ex.flag("stopUnconfirmed") || historyUnavailable
+            || rows.contains { $0.waiting }
+    }
+
     /// Stop (POST /api/chats/:id/abort): needs no input control, and goes out whatever the device's connection.
     public static func stop(_ chat: Record) throws -> Change {
         guard chat.isCode, UUID(uuidString: chat.id) != nil else { throw CoreError("Select a Code session.") }
@@ -282,15 +293,17 @@ public enum CodeSession {
     }
 
     /// The delivery list, oldest first (`commands` come newest first): prompts the device has not confirmed with what each
-    /// waits for, then every other command not settled yet, failed and in-review ones included. A prompt the history
-    /// already holds (`confirmed`: its entries' commandIds) is in the transcript instead; settled and regenerate commands
-    /// are left out.
-    public static func delivery(_ commands: [Record], confirmed: Set<String>, connection: String, device: String?, folder: String?) -> [DeliveryRow] {
+    /// waits for, then every other command not settled yet, failed and in-review ones included. A prompt still on its way
+    /// that the history already holds (`confirmed`: its entries' commandIds) is in the transcript instead; one Core moved
+    /// to review or failed stays, so its Retry and Dismiss do. Settled and regenerate commands are left out. Retry needs a
+    /// device that is not signed out and no new boot waiting to be resumed (`bootWaiting`).
+    public static func delivery(_ commands: [Record], confirmed: Set<String>, connection: String, device: String?, folder: String?,
+                                bootWaiting: Bool = false) -> [DeliveryRow] {
         let labels = ["saved": "Saved", "preparing": "Preparing", "sent": "Awaiting receipt", "received": "Received", "completed": "Completed",
                       "failed": "Failed", "cancelled": "Cancelled", "recovery": "Needs review"]
         let shown = commands.enumerated().filter { _, c in
             c.text("kind") != "regenerate" && !["completed", "received", "cancelled"].contains(c.text("state"))
-                && !(c.text("kind") == "prompt" && confirmed.contains(c.id))
+                && !(c.text("kind") == "prompt" && confirmed.contains(c.id) && ["saved", "preparing", "sent"].contains(c.text("state")))
         }.map { (at: date($0.element.text("createdAt")) ?? .distantPast, index: $0.offset, command: $0.element) }
             .sorted { $0.at != $1.at ? $0.at < $1.at : $0.index > $1.index }
         let d = name(device, "the device")
@@ -300,7 +313,8 @@ public enum CodeSession {
             guard c.text("kind") == "prompt", ["saved", "preparing", "sent"].contains(state) else {
                 return DeliveryRow(command: c, label: receipt ?? labels[state] ?? words(state),
                                    tone: state == "failed" ? .error : state == "recovery" ? .warn : .neutral,
-                                   note: receipt == nil && !note.isEmpty ? note : nil, waiting: false)
+                                   note: receipt == nil && !note.isEmpty ? note : nil, waiting: false,
+                                   retryable: connection != "revoked" && !bootWaiting)
             }
             let queue = c.object("queue")
             let label: String
