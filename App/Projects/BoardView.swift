@@ -148,6 +148,8 @@ struct WorkItemView: View {
     @State private var answer = ""
     @State private var activity = ScreenActivity()
     @State private var events: [Record] = []
+    /// GET /api/work-items/:id's run: `transcript.chatId` (null when only its requester may watch it) and `changedFiles`.
+    @State private var run = Record()
     /// The item as it was when Stop was tapped: confirming sends that record's revision.
     @State private var stopping: Record?
     private var can: Record { item.object("can") }
@@ -176,6 +178,15 @@ struct WorkItemView: View {
                         Button(control.0,role:control.2) {
                             if case .stop = control.1 { stopping = item } else { send(control.1) }
                         }
+                    }
+                }
+            }
+            if !run.object("transcript").text("chatId").isEmpty {
+                Section {
+                    NavigationLink("Watch the run (read only)") {
+                        RunTranscript(workspace:workspace,chat:run.object("transcript").text("chatId"),
+                                      note:item.text("requesterId").isEmpty ? "Everyone in the project can watch this unprompted run." : "Only you can watch this run: it can hold your private answers.",
+                                      files:run.strings("changedFiles"))
                     }
                 }
             }
@@ -245,6 +256,7 @@ struct WorkItemView: View {
         do {
             let view = try await workspace.api.call("/api/work-items/" + item.id)
             if !view.object("item").id.isEmpty { item = view.object("item") }
+            run = view
             events = Array(view.records("events").filter { !$0.flag("private") }.suffix(30).reversed())
         } catch { activity.problem = error.localizedDescription }
     }

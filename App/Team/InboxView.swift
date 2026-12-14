@@ -110,8 +110,8 @@ struct InboxView: View {
             if !item.object("context").text("why").isEmpty { Text(item.object("context").text("why")).font(.caption).lineLimit(3) }
         }
         if !item.text("postId").isEmpty && !item.text("taskId").isEmpty {
-            // a proposed post is decided on its own card (its post id and digest): the web review until that card is native
-            NavigationLink { WebPanel(workspace:workspace,page:.task(item.text("taskId"))) } label: { card }
+            // a proposed post is decided on its own card (its post id and digest), opened on the task's post review
+            NavigationLink { ReachReview(workspace:workspace,task:item.text("taskId"),tapped:item.text("postId")) } label: { card }
                 .accessibilityIdentifier("inbox-" + item.text("key"))
         } else if !item.text("taskId").isEmpty {
             NavigationLink { TaskPage(workspace:workspace,id:item.text("taskId"),finish:finish) } label: { card }

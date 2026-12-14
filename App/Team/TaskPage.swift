@@ -133,8 +133,7 @@ struct TaskPage: View {
         }
         if !task.object("reachTarget").fields.isEmpty && TaskWords.needsPostReview(task) {
             Section("Proposed posts") {
-                Text("Each post Atlas wants to send has its own card, with exactly what it sends and where. Review them on the web.").font(.callout)
-                NavigationLink("Review posts on the web") { WebPanel(workspace:workspace,page:.task(id)) }
+                NavigationLink("Review posts") { ReachReview(workspace:workspace,task:id) }.accessibilityIdentifier("task-review-posts")
             }
         } else if task.text("state") == "waiting" && task.text("reason") == "consent" {
             if let package = ConsentPackage(events:events) {
@@ -170,12 +169,16 @@ struct TaskPage: View {
         if !links.filter({ $0.text("purpose") == "dispatch" }).isEmpty {
             Section("Work") {
                 ForEach(links.filter { $0.text("purpose") == "dispatch" }) { link in
-                    VStack(alignment:.leading,spacing:2) {
+                    let row = VStack(alignment:.leading,spacing:2) {
                         Text(TaskWords.words(link.text("kind")) + " · " + link.text("state"))
                         let verdict = link.flag("verified") ? "Verified" : link.flag("stale") ? "Stale: changed after the report" :
                             link.text("reportedResult").isEmpty ? "" : "Reported, not independently verified"
                         if !verdict.isEmpty { Text(verdict).font(.caption) }
                         if !link.text("reportedResult").isEmpty { Text(String(link.text("reportedResult").prefix(200))).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    // its run, read only (a chat the sidebar doesn't list opens here too)
+                    if link.text("chatId").isEmpty { row } else {
+                        NavigationLink { RunTranscript(workspace:workspace,chat:link.text("chatId"),web:.task(id)) } label: { row }
                     }
                 }
             }
