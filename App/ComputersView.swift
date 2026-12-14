@@ -147,7 +147,7 @@ struct FileInspector: View {
                 Text("Changes").tag(false)
                 Text("Files").tag(true)
             }.pickerStyle(.segmented).padding(.horizontal)
-            CodeContents(workspace:workspace,id:chat.id,kind:files ? "files":"changes",path:"").id(files)
+            if files { CodeContents(workspace:workspace,id:chat.id,kind:"files",path:"") } else { CodeChangesView(workspace:workspace,chat:chat) }
         }.navigationTitle("Review")
         .toolbar { Button("Done") { dismiss() } }
     }

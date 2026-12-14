@@ -95,6 +95,7 @@ struct ProjectEditor: View {
                     .accessibilityIdentifier("project-groups")
                 NavigationLink("Project board") { BoardView(workspace:workspace,project:group) }.accessibilityIdentifier("project-board")
                 NavigationLink("Coordinator and workers") { CoordinatorView(workspace:workspace,project:group) }
+                NavigationLink("Agents & work") { ProjectAgentsView(workspace:workspace,project:group) }.accessibilityIdentifier("project-agents")
                 if workspace.account.flag("isAdmin") {
                     NavigationLink("Continuous work") { ContinuousView(workspace:workspace,project:group).adminOnly(workspace) }
                 }

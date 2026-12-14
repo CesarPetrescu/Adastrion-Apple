@@ -8,10 +8,13 @@ let package = Package(
     // AdastrionHost rides in the app's one product so the Mac app can import it without another package reference.
     products: [.library(name: "AdastrionClient", targets: ["AdastrionClient", "AdastrionHost"])],
     // CryptoKit on Apple platforms; swift-crypto provides the same API on Linux only.
-    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0")],
+    // SwiftMath (MIT; its bundled math fonts are OFL/GUST) draws LaTeX on Apple platforms only, pinned exactly.
+    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0"),
+                   .package(url: "https://github.com/mgriebling/SwiftMath.git", exact: "1.7.3")],
     targets: [
         .target(name: "AdastrionClient", dependencies: [
-            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            .product(name: "SwiftMath", package: "SwiftMath", condition: .when(platforms: [.iOS, .macOS]))
         ]),
         .target(name: "AdastrionHost", dependencies: [
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))
