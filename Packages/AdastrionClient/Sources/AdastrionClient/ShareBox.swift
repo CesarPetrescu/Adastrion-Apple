@@ -52,6 +52,9 @@ public struct SharedDrop: Codable, Identifiable, Equatable, Sendable {
     /// The sign-in the share sheet offered its chats for. Nil for a file opened before anyone signed in:
     /// that one only ever becomes a new chat.
     public var owner: SignIn?
+    /// True for a file opened while signed out, which waits for whoever signs in next. A drop with neither this nor
+    /// an owner is build 7's: it belongs to build 7's saved account and goes when another account signs in.
+    public var unowned: Bool?
     public init(text: String = "", files: [String] = [], chat: String? = nil, project: String? = nil, owner: SignIn? = nil) {
         self.text = text
         self.files = files
@@ -63,8 +66,9 @@ public struct SharedDrop: Codable, Identifiable, Equatable, Sendable {
     public enum Claim: Equatable { case mine, ask, gone }
 
     /// What this drop is to the signed-in `owner`: its own, also from an earlier sign-in of the same account
-    /// that expired; nobody's (a file opened before sign-in, or a build 7 share), which waits for the owner to
-    /// assign it and never imports by itself; or another account's, which goes.
+    /// that expired; nobody's (a file opened before sign-in, or a build 7 share that survived because no other
+    /// account has signed in since), which waits for the owner to assign it and never imports by itself; or
+    /// another account's, which goes.
     public func claim(by owner: SignIn) -> Claim {
         guard let mine = self.owner else { return .ask }
         return mine.origin == owner.origin && mine.account == owner.account ? .mine : .gone
@@ -194,11 +198,12 @@ public struct ShareBox: Sendable {
         if made(drop.id.uuidString) { try? FileManager.default.removeItem(at: folder(drop)) }
     }
 
-    /// Sign-out: an account's drops and the recent chat list go. Only what this box made, never the root or anything
-    /// else in it. Files opened with no owner stay, finished or still being copied (`copying`), for the next owner.
+    /// Sign-out: an account's drops, build 7's among them, and the recent chat list go. Only what this box made,
+    /// never the root or anything else in it. Files opened signed out (`unowned`) stay, finished or still being
+    /// copied (`copying`), for the next owner.
     public func removeAll(copying: Set<UUID> = []) {
         let fm = FileManager.default
-        let kept = Set((pending().filter { $0.owner == nil }.map(\.id) + copying).map(\.uuidString))
+        let kept = Set((pending().filter { $0.owner == nil && $0.unowned == true }.map(\.id) + copying).map(\.uuidString))
         for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name == "targets.json" || made(name) && !kept.contains(name) {
             try? fm.removeItem(at: root.appendingPathComponent(name))
         }

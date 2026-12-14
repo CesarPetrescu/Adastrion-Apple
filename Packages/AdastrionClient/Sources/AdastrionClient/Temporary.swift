@@ -23,11 +23,20 @@ public struct TemporarySession {
     public private(set) var stopping = false
     public private(set) var deadline: Date?
     public var notice = ""
+    /// What the person is typing. Every end of the session clears it, so nothing of it reaches the next one.
+    public var draft = ""
     private var failure = ""
     public init() {}
 
     public var active: Bool { phase == .starting || phase == .ready }
     public var selected: Record? { models.first { $0.id == model } }
+    /// Core runs these models with Pi only.
+    public var piOnly: Bool { selected.map { $0.flag("piOnly") || $0.flag("premium") || $0.flag("verified") } ?? false }
+
+    /// Core's limit on a prompt, in UTF-16 units as JavaScript counts them.
+    public static let limit = 100_000
+    /// The draft's length when it is over `limit`, so the screen can say so before Send.
+    public var overLimit: Int? { draft.utf16.count > Self.limit ? draft.utf16.count : nil }
 
     public mutating func status(_ value: Record) {
         enabled = value.flag("enabled")
@@ -49,7 +58,7 @@ public struct TemporarySession {
         guard phase == .new, let pick = models.first(where: { $0.id == id }) else { return }
         model = id
         thinking = Self.clamp(thinking, pick.strings("thinkingLevels"))
-        if pick.flag("piOnly") { harness = "pi" }
+        if piOnly { harness = "pi" }
     }
 
     static let order = ["off", "low", "medium", "high", "max"]
@@ -73,7 +82,7 @@ public struct TemporarySession {
     public mutating func receive(_ frame: Record) -> [[String: Any]] {
         switch frame.text("type") {
         case "hello" where phase == .starting:
-            return [["type": "start", "mode": mode, "harness": harness, "model": model, "thinking": thinking]]
+            return [["type": "start", "mode": mode, "harness": piOnly ? "pi" : harness, "model": model, "thinking": thinking]]
         case "ready" where phase == .starting:
             phase = .ready
         case "state":
@@ -96,13 +105,16 @@ public struct TemporarySession {
         return []
     }
 
-    public mutating func prompt(_ text: String, now: Date = Date()) -> [String: Any]? {
-        guard phase == .ready, !running, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.count <= 100_000 else { return nil }
+    /// Sends the draft. One over `limit` stays as it is, never cut.
+    public mutating func prompt(now: Date = Date()) -> [String: Any]? {
+        let text = draft
+        guard phase == .ready, !running, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, overLimit == nil else { return nil }
         let message: [String: Any] = ["role": "user", "content": text, "timestamp": Int(now.timeIntervalSince1970 * 1000)]
         transcript.frame(Record(["type": "pi", "event": ["type": "message_end", "message": message]]))
         running = true
         notice = ""
+        failure = ""
+        draft = ""
         return ["type": "prompt", "text": text, "thinking": thinking]
     }
 
@@ -119,6 +131,7 @@ public struct TemporarySession {
         stopping = false
         deadline = nil
         notice = ""
+        draft = ""
         if phase != .new { phase = .ended }
     }
 

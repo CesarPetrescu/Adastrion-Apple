@@ -19,10 +19,14 @@ final class TemporarySessionTests: XCTestCase {
         let start = s.receive(frame(["type": "hello", "models": []]))
         XCTAssertEqual(start.first?["type"] as? String, "start")
         XCTAssertEqual([start.first?["mode"], start.first?["model"], start.first?["thinking"]] as? [String], ["agent", "SmartModel", "low"])
-        XCTAssertNil(s.prompt("too early"))
+        s.draft = "too early"
+        XCTAssertNil(s.prompt())
         _ = s.receive(frame(["type": "ready"]))
-        XCTAssertEqual(s.prompt("Hello")?["text"] as? String, "Hello")
-        XCTAssertNil(s.prompt("again while running"))
+        s.draft = "Hello"
+        XCTAssertEqual(s.prompt()?["text"] as? String, "Hello")
+        XCTAssertEqual(s.draft, "")
+        s.draft = "again while running"
+        XCTAssertNil(s.prompt())
         // the worker echoes the person's message: it isn't shown twice
         _ = s.receive(frame(["type": "event", "event": ["type": "message_end", "message": ["role": "user", "content": "Hello", "timestamp": 1]]]))
         _ = s.receive(frame(["type": "event", "event": ["type": "message_end", "message": ["role": "assistant", "content": [["type": "text", "text": "Hi there"]], "timestamp": 2]]]))
@@ -53,6 +57,78 @@ final class TemporarySessionTests: XCTestCase {
         XCTAssertEqual(s.notice, "The connection closed. Start a new temporary session to continue.")
         XCTAssertEqual(TemporarySession.clamp("off", ["medium", "max"]), "medium")
         XCTAssertEqual(TemporarySession.clamp("max", ["low", "high"]), "high")
+    }
+
+    private func ready(_ s: inout TemporarySession, models: [[String: Any]] = [["id": "m", "thinkingLevels": ["off"]]]) {
+        s.status(frame(["enabled": true, "models": models]))
+        XCTAssertTrue(s.start())
+        _ = s.receive(frame(["type": "hello"]))
+        _ = s.receive(frame(["type": "ready"]))
+    }
+
+    /// Whatever was typed goes with the session, however it ends: End, Core's `ended` (expiry), or a lost socket.
+    func testEveryEndClearsTheDraft() {
+        for finish in [{ (s: inout TemporarySession) in s.end() },
+                       { (s: inout TemporarySession) in _ = s.receive(Record(["type": "ended"])) },
+                       { (s: inout TemporarySession) in s.closed() }] {
+            var s = TemporarySession()
+            ready(&s)
+            s.draft = "private follow-up"
+            finish(&s)
+            XCTAssertEqual(s.phase, .ended)
+            XCTAssertEqual(s.draft, "")
+        }
+    }
+
+    /// Premium and verified models run with Pi only, like `piOnly`: chosen after DSH, the start frame still asks for Pi.
+    func testPremiumAndVerifiedModelsUsePi() {
+        for flag in ["piOnly", "premium", "verified"] {
+            var s = TemporarySession()
+            s.status(frame(["enabled": true, "models": [["id": "open", "thinkingLevels": ["off"]], ["id": "paid", "thinkingLevels": ["off"], flag: true]]]))
+            XCTAssertFalse(s.piOnly)
+            s.harness = "dsh"
+            s.choose("paid")
+            XCTAssertTrue(s.piOnly)
+            XCTAssertEqual(s.harness, "pi")
+            s.harness = "dsh"
+            XCTAssertTrue(s.start())
+            XCTAssertEqual(s.receive(frame(["type": "hello"])).first?["harness"] as? String, "pi", flag)
+        }
+    }
+
+    /// Core counts 100,000 UTF-16 units: 50,001 emoji are over it. The draft stays whole and isn't sent.
+    func testTheLimitCountsUTF16AndKeepsTheDraft() {
+        var s = TemporarySession()
+        ready(&s)
+        s.draft = String(repeating: "😀", count: 50_001)
+        XCTAssertEqual(s.overLimit, 100_002)
+        XCTAssertNil(s.prompt())
+        XCTAssertEqual(s.draft.count, 50_001)
+        s.draft = String(repeating: "a", count: 100_000)
+        XCTAssertNil(s.overLimit)
+        XCTAssertEqual((s.prompt()?["text"] as? String)?.count, 100_000)
+    }
+
+    /// A refusal belongs to its turn: after a prompt that worked, a normal end doesn't show it again.
+    func testANewPromptForgetsTheLastFailure() {
+        var s = TemporarySession()
+        ready(&s)
+        s.draft = "first"
+        _ = s.prompt()
+        _ = s.receive(frame(["type": "failure", "message": "Private request refused."]))
+        _ = s.receive(frame(["type": "state", "running": false]))
+        s.draft = "second"
+        XCTAssertNotNil(s.prompt())
+        _ = s.receive(frame(["type": "state", "running": false]))
+        _ = s.receive(frame(["type": "ended"]))
+        XCTAssertEqual(s.notice, "")
+        s.again()
+        ready(&s)
+        s.draft = "third"
+        _ = s.prompt()
+        _ = s.receive(frame(["type": "failure", "message": "Refused again."]))
+        s.closed()
+        XCTAssertEqual(s.notice, "Refused again.", "a failure of the current turn still explains the end")
     }
 
     /// The socket goes to Core's private session route with this session's cookie.

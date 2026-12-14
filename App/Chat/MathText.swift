@@ -5,8 +5,18 @@ import AdastrionClient
 
 /// Inline Markdown with LaTeX. Inline formulas are images sitting on the text baseline; display formulas get a
 /// centred line that scrolls when too wide. Text without math renders exactly as plain inline Markdown.
+/// Off for temporary sessions: their formulas are drawn each time and never kept in the shared cache.
+struct CachesMath: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var cachesMath: Bool {
+        get { self[CachesMath.self] }
+        set { self[CachesMath.self] = newValue }
+    }
+}
+
 struct MathMarkdown: View {
     let text: String
+    @Environment(\.cachesMath) private var caches
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
     #if os(macOS)
@@ -72,7 +82,7 @@ struct MathMarkdown: View {
     }
 
     private func inline(_ tex: String) -> Text {
-        guard let formula = FormulaImage.render(tex, display:false, size:fontSize, scale:scale, dark:scheme == .dark) else {
+        guard let formula = FormulaImage.render(tex, display:false, size:fontSize, scale:scale, dark:scheme == .dark, cache:caches) else {
             return Text(verbatim:tex).font(.system(.body,design:.monospaced))
         }
         return Text(Image(formula.image, scale:scale, label:Text(verbatim:tex))).baselineOffset(-formula.descent)
@@ -80,7 +90,7 @@ struct MathMarkdown: View {
 
     @ViewBuilder private func display(_ tex: String) -> some View {
         let formula = Group {
-            if let drawn = FormulaImage.render(tex, display:true, size:fontSize, scale:scale, dark:scheme == .dark) {
+            if let drawn = FormulaImage.render(tex, display:true, size:fontSize, scale:scale, dark:scheme == .dark, cache:caches) {
                 Image(drawn.image, scale:scale, label:Text(verbatim:tex))
             } else {
                 Text(verbatim:tex).font(.system(.body,design:.monospaced)).textSelection(.enabled)
@@ -104,7 +114,8 @@ struct MathMarkdown: View {
     private static let pad: CGFloat = 1
 
     /// The image's baseline sits `descent` points above its bottom edge. Nil when SwiftMath cannot read the TeX.
-    static func render(_ tex: String, display: Bool, size: CGFloat, scale: CGFloat, dark: Bool) -> (image: CGImage, descent: CGFloat)? {
+    static func render(_ tex: String, display: Bool, size: CGFloat, scale: CGFloat, dark: Bool, cache keep: Bool = true) -> (image: CGImage, descent: CGFloat)? {
+        guard keep else { return draw(tex, display:display, size:size, scale:scale, dark:dark) }
         let key = "\(display) \(size) \(scale) \(dark) \(tex)" as NSString
         if let entry = cache.object(forKey:key) { return entry.image.map { (image:$0, descent:entry.descent) } }
         let drawn = draw(tex, display:display, size:size, scale:scale, dark:dark)

@@ -116,8 +116,8 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
             if let signedIn { owner = signedIn }
             else if restoring { owner = await Task.detached { SignIn.opener(signedIn:nil,saved:saved,keptClient:(try? Vault.read())?.client) }.value }
             else { owner = nil }
-            let blank = SharedDrop(owner:owner)
-            if owner == nil { Self.copying.insert(blank.id) }
+            var blank = SharedDrop(owner:owner)
+            if owner == nil { blank.unowned = true; Self.copying.insert(blank.id) }
             defer { Self.copying.remove(blank.id) }
             do {
                 let drop = try await Task.detached { try Handoff.copy(url,into:blank) }.value
@@ -375,6 +375,7 @@ struct HandoffRoutes: ViewModifier {
         guard let owner = Handoff.owner else { stuck = nil; return }
         var drop = drop
         drop.owner = owner
+        drop.unowned = nil
         drop.chat = nil
         drop.project = nil
         do { try checkpoint(drop) } catch { workspace.error = error.localizedDescription }

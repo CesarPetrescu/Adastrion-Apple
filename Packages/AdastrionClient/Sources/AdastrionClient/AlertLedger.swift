@@ -61,7 +61,8 @@ public struct AlertLedger: Codable, Equatable {
             guard let (notice, key) = classify(chat) else { continue }
             if notice == .waiting { waiting.insert(chat.id) }
             let profile = chat.text("agentProfileId")
-            if silenced == nil && !profile.isEmpty {
+            // The first review only records, so it takes coworkers' chats too: mutes don't matter to it.
+            if silenced == nil && !profile.isEmpty && chats != nil {
                 if chats?.contains(key) == true { keys.insert(key) }
                 continue
             }

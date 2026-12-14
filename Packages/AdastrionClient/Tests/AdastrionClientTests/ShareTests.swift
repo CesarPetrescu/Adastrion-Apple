@@ -124,9 +124,11 @@ final class ShareTests: XCTestCase {
         var half = SharedDrop(owner:a)
         try box.add(Data("half".utf8),named:"Half.txt",to:&half)
         var nobody = SharedDrop()
+        nobody.unowned = true
         try box.add(Data("private".utf8),named:"Notes.txt",to:&nobody)
         try box.finish(nobody)
         var copying = SharedDrop()
+        copying.unowned = true
         try box.add(Data("scan".utf8),named:"Scan.txt",to:&copying)
         try box.save(targets:[],owner:a)
         box.removeAll(copying:[copying.id])
@@ -138,6 +140,27 @@ final class ShareTests: XCTestCase {
         let b = SignIn(origin:"https://chat.example",account:"you",client:"c2")
         XCTAssertEqual(box.pending().map { $0.claim(by:b) },[.ask,.ask])
         XCTAssertEqual(try String(contentsOf:XCTUnwrap(box.url(copying.files[0],in:copying)),encoding:.utf8),"scan")
+    }
+
+    /// A build 7 share has no owner and no unowned mark: it is build 7's saved account's, so another account's
+    /// sign-in removes it, while a file opened signed out on this build stays for that account to be asked.
+    func testAnotherAccountRemovesBuild7Shares() throws {
+        let fm = FileManager.default
+        let box = ShareBox(root:fm.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? fm.removeItem(at:box.root) }
+        let id = UUID()
+        try fm.createDirectory(at:box.root.appendingPathComponent(id.uuidString),withIntermediateDirectories:true)
+        try Data(#"{"id":"\#(id.uuidString)","created":0,"text":"A's private note","files":[],"chat":"c1"}"#.utf8)
+            .write(to:box.root.appendingPathComponent(id.uuidString + "/drop.json"))
+        var opened = SharedDrop()
+        opened.unowned = true
+        try box.add(Data("scan".utf8),named:"Scan.txt",to:&opened)
+        try box.finish(opened)
+        XCTAssertEqual(box.pending().map(\.id),[id,opened.id])
+        XCTAssertNil(box.pending()[0].unowned)
+        box.removeAll()
+        XCTAssertEqual(box.pending(),[opened])
+        XCTAssertEqual(opened.claim(by:SignIn(origin:"https://chat.example",account:"you",client:"c2")),.ask)
     }
 
     /// Signed without an App Group, or with one it can't write: no shared box, so the share sheet says so and the
@@ -279,6 +302,16 @@ final class AlertLedgerTests: XCTestCase {
         let done = chat.merging(["id":"c2","status":"idle","unread":true,"lastMessageAt":"2026-12-13T10:00:00Z"])
         XCTAssertEqual(ledger.review(chats:[failed,done],inbox:[question("r2",opened:0)],at:at(60)),[],"nothing from before")
         XCTAssertEqual(ledger.review(chats:[failed,done,chat.merging(["id":"c3","status":"error"])],inbox:[question("r2",opened:0)],at:at(120)).map(\.chat),["c3"])
+    }
+
+    /// The silent first check records coworkers' chats even when their mutes couldn't be read, so a later complete
+    /// check doesn't alert what was already there (after enabling, or after the build 7 upgrade).
+    func testTheBaselineRecordsCoworkerChatsWithoutMutes() throws {
+        let home = chat.merging(["id":"c2","status":"error","agentProfileId":"p1"])
+        var ledger = try XCTUnwrap(AlertLedger.upgrade(Data(#"{"user":"me"}"#.utf8),saved:"https://chat.example me",to:owner))
+        XCTAssertEqual(ledger.review(chats:[home],inbox:nil,silenced:nil),[])
+        XCTAssertEqual(ledger.review(chats:[home],inbox:[],silenced:[]),[],"already there before the upgrade")
+        XCTAssertEqual(ledger.review(chats:[home,chat.merging(["id":"c3","status":"error","agentProfileId":"p1"])],inbox:[],silenced:[]).map(\.chat),["c3"])
     }
 
     /// Leaving the screen records what the app showed and forgets nothing, however little had loaded.

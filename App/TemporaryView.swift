@@ -10,7 +10,6 @@ struct TemporaryView: View {
     @Environment(\.scenePhase) private var scene
     @State private var session = TemporarySession()
     @State private var socket: URLSessionWebSocketTask?
-    @State private var text = ""
     @State private var privacy = false
     @State private var now = Date()
 
@@ -69,6 +68,8 @@ struct TemporaryView: View {
                 PostView(api:workspace.api,post:post)
                     .frame(maxWidth:.infinity,alignment:post.role == "user" ? .trailing : .leading)
             }
+            // Its formulas stay out of the app-wide render cache, so nothing of them outlives the session.
+            .environment(\.cachesMath,false)
         }
     }
 
@@ -91,7 +92,7 @@ struct TemporaryView: View {
                 HStack {
                     Picker("Engine",selection:$session.harness) {
                         Text("Pi").tag("pi")
-                        if session.selected?.flag("piOnly") != true { Text("DSH").tag("dsh") }
+                        if !session.piOnly { Text("DSH").tag("dsh") }
                     }.pickerStyle(.segmented)
                     settingsMenu
                 }
@@ -103,19 +104,23 @@ struct TemporaryView: View {
                     .disabled(session.enabled != true || session.model.isEmpty)
             } else if session.phase != .ended {
                 HStack(alignment:.bottom) {
-                    TextField(agent ? "Describe a task for the agent" : "Message for this session only",text:$text,axis:.vertical)
+                    TextField(agent ? "Describe a task for the agent" : "Message for this session only",text:$session.draft,axis:.vertical)
                         .lineLimit(2...6).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                         .disabled(session.phase != .ready)
-                        .onChange(of:text) { _,value in if value.count > 100_000 { text = String(value.prefix(100_000)) } }
                     if session.running {
                         Button("Stop",systemImage:"stop.circle.fill") { if let frame = session.stop() { send(frame) } }
                             .labelStyle(.iconOnly).font(.title2).disabled(session.stopping)
                     } else {
                         Button("Send",systemImage:"arrow.up.circle.fill") {
-                            if let frame = session.prompt(text) { send(frame); text = "" }
+                            if let frame = session.prompt() { send(frame) }
                         }.labelStyle(.iconOnly).font(.title2)
-                            .disabled(session.phase != .ready || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            .disabled(session.phase != .ready || session.overLimit != nil
+                                      || session.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
+                }
+                if let length = session.overLimit {
+                    Text("A message can be up to \(TemporarySession.limit.formatted()) characters; this one has \(length.formatted()). Shorten it to send.")
+                        .font(.footnote).foregroundStyle(.red).accessibilityIdentifier("temporary-limit")
                 }
             }
             if !session.notice.isEmpty { Text(session.notice).font(.footnote) }
@@ -197,6 +202,5 @@ struct TemporaryView: View {
             task.send(.string(#"{"type":"end"}"#)) { _ in task.cancel(with:.normalClosure,reason:nil) }
         }
         session.end()
-        text = ""
     }
 }
