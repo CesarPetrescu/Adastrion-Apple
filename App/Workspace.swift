@@ -522,7 +522,6 @@ final class Workspace {
                 throw CoreError("Select a model that supports photos before sending.")
             }
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
-                guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
                 guard signedIn() else { return }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
                 if drafts[id]?.key == key { drafts[id]?.files[i].uploadedName = draft.files[i].uploadedName }

@@ -168,7 +168,6 @@ public struct PromptDraft {
             body["images"] = photos.map { ["data": $0.data.base64EncodedString(), "mimeType": "image/jpeg"] }
         }
         if !docs.isEmpty {
-            guard !chat.isCode else { throw CoreError("Code messages only support images.") }
             let names = docs.compactMap(\.uploadedName)
             guard names.count == docs.count else { throw CoreError("Some files still need uploading.") }
             body["attachments"] = names

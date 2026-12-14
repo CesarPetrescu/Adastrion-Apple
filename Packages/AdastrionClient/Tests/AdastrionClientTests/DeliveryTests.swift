@@ -151,6 +151,20 @@ final class PendingDraftTests: XCTestCase {
     }
 
     /// #5: one limit for what a message carries, applied to the draft that receives new files.
+    /// A Code message carries an uploaded text file by name, as any chat does.
+    func testCodeMessageCarriesAnUploadedFile() throws {
+        let device = Record(["id": "mac", "online": true, "appleControl": true])
+        let code = Record(["id": "c", "execution": ["kind": "device", "deviceId": "mac", "controllerRevision": 4]])
+        let controller = Controller(kind: "ios", id: "phone")
+        var d = PromptDraft()
+        d.add("Read it", files: [DraftFile(name: "notes.txt", data: Data("x".utf8), image: false)], pending: false, revision: 4)
+        XCTAssertThrowsError(try d.body(for: code, controller: controller, device: device, running: false))
+        d.files[0].uploadedName = "0a1b2c3d-notes.txt"
+        let body = try d.body(for: code, controller: controller, device: device, running: false)
+        XCTAssertEqual(body["attachments"] as? [String], ["0a1b2c3d-notes.txt"])
+        XCTAssertEqual(body["expectedControllerRevision"] as? Int, 4)
+    }
+
     func testAttachmentLimit() throws {
         let photo = DraftFile(name:"p.jpg", data:Data(count:4), image:true)
         let doc = DraftFile(name:"a.txt", data:Data(), image:false)

@@ -36,7 +36,7 @@ enum Importer {
         let bytes = try Data(contentsOf:url)
         if properties.contentType?.conforms(to:.image) == true { return try jpeg(bytes) }
         if textOnly && (bytes.count > 200 * 1024 || bytes.contains(0) || String(data:bytes,encoding:.utf8) == nil) {
-            throw CoreError("Chat accepts photos and text files up to 200 KB. Use an Agent chat for other documents.")
+            throw CoreError("Attach photos or text files up to 200 KB here. Use an Agent chat for other documents.")
         }
         return DraftFile(name:url.lastPathComponent, data:bytes, image:false)
     }
@@ -65,9 +65,7 @@ struct AttachmentButton: View {
             }
             #endif
             Button("Photos",systemImage:"photo.on.rectangle") { showPhotos = true }
-            if !chat.isCode {
-                Button("Files",systemImage:"doc") { showFiles = true }
-            }
+            Button("Files",systemImage:"doc") { showFiles = true }
         } label: {
             Image(systemName:preparing ? "hourglass" : "plus.circle").font(.title2).frame(width:38,height:44)
         }
@@ -83,7 +81,8 @@ struct AttachmentButton: View {
             }
         }
         .fileImporter(isPresented:$showFiles,allowedContentTypes:[.data]) { result in
-            let textOnly = chat.text("mode") != "agent"
+            // a Code session reads no server files: Core puts a text file into the prompt, as in chat mode
+            let textOnly = chat.isCode || chat.text("mode") != "agent"
             prepare {
                 let url = try result.get()
                 return try await Task.detached { try Importer.document(url,textOnly:textOnly) }.value
