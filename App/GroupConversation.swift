@@ -39,8 +39,17 @@ struct GroupConversation: View {
         let kept = workspace.groupDrafts[id]
         _text = State(initialValue:kept?.text ?? "")
         _key = State(initialValue:kept.flatMap { UUID(uuidString:$0.key) } ?? UUID())
-        _reply = State(initialValue:kept?.replyTo)
+        _reply = State(initialValue:kept?.replyTo(in:id))
         _staged = State(initialValue:kept?.file)
+    }
+
+    /// The workspace settled this group's draft (a send, a staged file, a dropped reply or file): show its copy.
+    private func load(_ kept: GroupDraft?) {
+        guard let kept, kept.key != key.uuidString else { return }
+        text = kept.text
+        key = UUID(uuidString:kept.key) ?? UUID()
+        reply = kept.replyTo(in:id)
+        staged = kept.file
     }
 
     private var root: String { "/api/rooms/" + id }
@@ -85,8 +94,7 @@ struct GroupConversation: View {
         .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
             perform {
                 let file = try await DraftFile.importOriginal(result.get())
-                staged = try await workspace.api.stage(file,in:id)
-                key = UUID()
+                load(try await workspace.stageGroupFile(file,in:id,draftKey:key.uuidString))
             }
         }
         .fileExporter(isPresented:$exporting,document:export,contentType:.data,defaultFilename:exportName) { result in
@@ -249,6 +257,7 @@ struct GroupConversation: View {
             guard request == refreshID, !Task.isCancelled else { return }
             try feed.receive(batch,in:id,older:older)
             room = details
+            load(workspace.settleGroupReply(id,messages:feed.messages,complete:!feed.hasBefore))
             if level.isEmpty {
                 let prefs = try await workspace.api.call(root + "/prefs").object("prefs")
                 if request == refreshID { level = prefs.text("level") }
@@ -257,6 +266,7 @@ struct GroupConversation: View {
             if request == refreshID && !Task.isCancelled {
                 problem = error.localizedDescription
                 if let failure = error as? CoreError, [401,403,404].contains(failure.status) {
+                    load(workspace.settleGroupReply(id,messages:[],complete:false,lost:true))
                     room = Record()
                     feed = GroupFeed()
                     workspace.report(error)
@@ -267,11 +277,15 @@ struct GroupConversation: View {
 
     private func submit(_ action: GroupAction) {
         perform {
-            let result = try await action.change(for:room,account:account).send(using:workspace.api)
-            if case .message = action {
-                guard result.object("message").text("roomId") == id else { throw CoreError("Send was not confirmed.") }
+            if case .message(let body,let target,let file,let sent) = action {
+                // the workspace settles the saved draft, even if this view has closed by then
+                do { try await workspace.sendGroup(room,text:body,reply:target,file:file,key:sent) }
+                catch { load(workspace.groupDrafts[id]); throw error }
                 text = ""; staged = nil; reply = nil; key = UUID(); follow = true
+                await refresh()
+                return
             }
+            let result = try await action.change(for:room,account:account).send(using:workspace.api)
             if case .notifications = action { level = result.object("prefs").text("level") }
             await refresh()
         }

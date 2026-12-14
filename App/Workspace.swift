@@ -54,18 +54,20 @@ final class Workspace {
     /// Project group composers' unsent messages, by group id (GroupConversation keeps its own copy while open).
     var groupDrafts: [String: GroupDraft] = [:] { didSet { scheduleDraftSave() } }
     private var draftDirty = false
+    /// The last save failed: the saved snapshot and its files stay as they were, and the change is tried again.
+    private var draftRetrying = false
     private var draftSave: Task<Void,Never>?
     private(set) var keepsTextDrafts = false
     /// The snapshot (text, keys, file names) goes to Keychain; the files it names to `draftFiles`.
     var storeDrafts: ((DraftSnapshot?) -> Bool)?
     var draftFiles: DraftFolder?
 
-    private func scheduleDraftSave() {
+    private func scheduleDraftSave(after delay: Duration = .milliseconds(350)) {
         guard keepsTextDrafts else { return }
         draftDirty = true
         draftSave?.cancel()
         draftSave = Task { [weak self] in
-            do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
+            do { try await Task.sleep(for:delay) } catch { return }
             self?.flushDrafts()
         }
     }
@@ -82,28 +84,85 @@ final class Workspace {
         keepsTextDrafts = enabled
         draftDirty = enabled
         if enabled { flushDrafts(); return }
-        draftFiles?.prune(keeping:[:])
+        draftFiles?.prune(keeping:nil)
         if storeDrafts?(nil) == false { error = "Keychain could not remove the saved drafts." }
     }
 
-    /// Files first, then the snapshot naming them, then the files no draft holds any more: a snapshot never names
-    /// a file that was not written.
+    /// Files first, then the snapshot naming them, then the files that snapshot no longer names: a snapshot never
+    /// names a file that was not written. A failed write or Keychain save changes nothing saved: the last good
+    /// snapshot and every file it names stay, and this change stays dirty and is tried again.
     func flushDrafts() {
         draftSave?.cancel()
         guard draftDirty, keepsTextDrafts, let storeDrafts else { return }
-        draftDirty = false
         let snapshot = DraftSnapshot(origin:api.origin,user:account.id,client:controller.id,drafts:drafts,groups:groupDrafts)
         // ponytail: written on the main actor, once per new file (8 photos, 22 MB at most per draft)
         var saved = true
         do { try draftFiles?.write(drafts) } catch { saved = false }
-        if saved && storeDrafts(snapshot) {
-            draftFiles?.prune(keeping:drafts)
+        guard saved && storeDrafts(snapshot) else {
+            if !draftRetrying { error = "A draft could not be saved on this device yet. It stays here and is saved again shortly." }
+            draftRetrying = true
+            scheduleDraftSave(after:.seconds(15))
             return
         }
-        keepsTextDrafts = false
-        _ = storeDrafts(nil)
-        draftFiles?.prune(keeping:[:])
-        error = "These drafts could not be saved on this device. They will stay in memory until you leave the app."
+        draftDirty = false
+        draftRetrying = false
+        draftFiles?.prune(keeping:snapshot)
+    }
+
+    /// Saved files that could not be read at restore (a locked device, a slow disk) are read again.
+    func reloadDraftFiles() {
+        guard let draftFiles else { return }
+        for (id, draft) in drafts where !draft.unreadable.isEmpty {
+            drafts[id]?.reload { draftFiles.read(id, $0.id) }
+        }
+    }
+
+    /// The person lets go of the files that can't be read, so the rest of the draft can be sent.
+    func removeUnreadable(_ chat: Record) {
+        drafts[chat.id]?.dropUnreadable(revision: chat.execution.number("controllerRevision"))
+    }
+
+    /// Posts a project group message and settles its saved draft here, by room and request key, whether or not its
+    /// view is still open. When Core no longer has the staged file (its 24-hour sweep), the draft keeps its text and
+    /// loses the file; when Core refuses the reply target (403, 404), the draft loses that.
+    func sendGroup(_ room: Record, text: String, reply: Record?, file: Record?, key: String) async throws {
+        let id = room.id
+        do {
+            let result = try await GroupAction.message(text, reply: reply, file: file, key: key)
+                .change(for: room, account: account.id).send(using: api)
+            guard result.object("message").text("roomId") == id else { throw CoreError("Send was not confirmed.") }
+            if groupDrafts[id]?.key == key { groupDrafts[id] = nil }
+            flushDrafts()
+        } catch let failure as CoreError {
+            let saved = groupDrafts[id].flatMap { $0.key == key ? $0 : nil }
+            if file != nil, failure.status == 400, failure.message.hasPrefix("Upload the files") {
+                if let saved { groupDrafts[id] = saved.dropping(file: true, in: id) }
+                throw CoreError("The attached file expired. Attach it again.")
+            }
+            if reply != nil, [403, 404].contains(failure.status), let saved { groupDrafts[id] = saved.dropping(reply: true, in: id) }
+            throw failure
+        }
+    }
+
+    /// Stages a file for a project group message. It joins that group's saved draft even if the view has closed,
+    /// unless the draft changed meanwhile (another key). Returns the draft it joined.
+    func stageGroupFile(_ file: DraftFile, in room: String, draftKey: String) async throws -> GroupDraft? {
+        let staged = try await api.stage(file, in: room)
+        let saved = groupDrafts[room]
+        guard saved == nil || saved?.key == draftKey else { return nil }
+        let draft = GroupDraft(text: saved?.text ?? "", key: UUID().uuidString, reply: saved?.replyTo(in: room), staged: staged)
+        groupDrafts[room] = draft
+        return draft
+    }
+
+    /// After a room refresh: a saved reply target the room shows deleted, or that a whole-room load lacks, is dropped,
+    /// and so is any once the room refused this person (`lost`: 403, 404). Returns the changed draft.
+    @discardableResult
+    func settleGroupReply(_ room: String, messages: [Record], complete: Bool, lost: Bool = false) -> GroupDraft? {
+        guard let draft = groupDrafts[room], draft.replyID != nil,
+              lost || draft.replyGone(in: messages, complete: complete) else { return nil }
+        groupDrafts[room] = draft.dropping(reply: true, in: room)
+        return groupDrafts[room]
     }
     var sending = Set<String>()
     var busy = false
@@ -204,6 +263,7 @@ final class Workspace {
         #if DEBUG
         if sample { return }
         #endif
+        reloadDraftFiles()
         let request = UUID()
         reloadID = request
         defer { if reloadID == request { loading = false } }
@@ -517,7 +577,7 @@ final class Workspace {
     /// `expecting`: a retry's key. Anything else in the composer by now is left for the person to send.
     func send(_ chat: Record, expecting: String? = nil) async {
         let id = chat.id
-        guard var draft = drafts[id], !draft.empty, !sending.contains(id), !draft.conflict,
+        guard var draft = drafts[id], !draft.empty, !sending.contains(id), !draft.conflict, draft.unreadable.isEmpty,
               expecting == nil || draft.key == expecting else { return }
         guard canControl(chat) else {
             if outbox.pending[id] == draft.key { waiting[id] = draft.key }
@@ -537,15 +597,23 @@ final class Workspace {
             if draft.files.contains(where: \.image), let model, model.fields["vision"] as? Bool == false {
                 throw CoreError("Select a model that supports photos before sending.")
             }
+            /// The chat as it is now, while this send may go on: still signed in, the same draft key, and for a Code
+            /// session the controller and revision the draft was reviewed under. Checked before every upload and
+            /// before posting; the first mismatch stops it.
+            func current() throws -> Record? {
+                guard signedIn(), let latest = chats.first(where: { $0.id == id }), drafts[id]?.key == key else { return nil }
+                guard latest.isCode == chat.isCode, !latest.managed, canControl(latest) else {
+                    throw CoreError("This conversation changed. Review it before sending.")
+                }
+                _ = try draft.control(for: latest, controller: controller, device: device(latest))
+                return latest
+            }
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
-                guard signedIn() else { return }
+                guard try current() != nil else { return }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
                 if drafts[id]?.key == key { drafts[id]?.files[i].uploadedName = draft.files[i].uploadedName }
             }
-            guard let latest = chats.first(where: { $0.id == id }), drafts[id]?.key == key else { return }
-            guard latest.isCode == chat.isCode, !latest.managed, canControl(latest) else {
-                throw CoreError("This conversation changed. Review it before sending.")
-            }
+            guard let latest = try current() else { return }
             let body = try outbox.body(id, key: key) {
                 try draft.body(for: latest, controller: controller, device: device(latest), running: running)
             }.merging(try draft.control(for: latest, controller: controller, device: device(latest))) { $1 }
