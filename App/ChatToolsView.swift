@@ -170,7 +170,7 @@ private struct WorkerReview: View {
                 if let turns = worker.number("turns"), let tokens = worker.number("tokensUsed") {
                     Text("\(turns) turns · \(tokens) tokens").font(.caption)
                 }
-                Button("Full conversation and files") { portal = .chat(worker.text("chatId")) }
+                NavigationLink("Full conversation") { RunTranscript(workspace:workspace,chat:worker.text("chatId"),web:.chat(worker.text("chatId"))) }
                 if current != nil && !chat.managed && !chat.isCode && !worker.text("parentChatId").isEmpty {
                     Button(running ? "Stop worker" : "Resume worker") {
                         question = running ? "Stop this worker?" : "Resume this worker and its task?"
