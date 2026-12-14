@@ -51,7 +51,8 @@ struct AccessCoworkerMore: View {
                 } header: { Text("Logins for \(name)") } footer: {
                     Text("Logins and keys made for \(name), kept encrypted on the server and never shown again. Never your own password.")
                 }
-                AccessRulesSection(title: "\(name)'s rules at places", rules: c.records("exceptions") + c.records("shared"), page: page, workspace: workspace)
+                AccessRulesSection(title: "\(name)'s rules at places", rules: c.records("exceptions") + c.records("shared"), page: page, workspace: workspace,
+                                   coworker: id)
                 Section {
                     NavigationLink { AccessRecordPage(workspace: workspace, coworker: ["profileId": id]) } label: {
                         LabeledContent("What \(name) did on its own", value: "\(c.number("recordToday") ?? 0) today")

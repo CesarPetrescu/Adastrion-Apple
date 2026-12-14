@@ -58,8 +58,10 @@ final class AccessPage {
     /// A rule line of this page: account defaults when `scope` is nil.
     func line(_ workspace: Workspace, _ line: Record, _ option: String, scope: [String: String]?, coworker: [String: String]? = nil) {
         let title = AccessAction.titles[line.text("permission")] ?? "This"
-        choose(workspace, needs: AccessAction.needsConfirmation(line, option: option), title: "Allow without asking?",
-               message: "\(title): agents do this without asking you. You can change it here at any time.") { confirmed in
+        let standing = AccessAction.standing(line, scope: scope, coworker: coworker)
+        choose(workspace, needs: AccessAction.needsConfirmation(line, option: option, scope: scope, coworker: coworker),
+               title: standing ? "Make this a standing permission?" : "Allow without asking?",
+               message: standing ? Self.standingWords : "\(title): agents do this without asking you. You can change it here at any time.") { confirmed in
             guard let scope else { return AccessAction.rule(line, option: option, confirmed: confirmed) }
             return AccessAction.place(line, scope: scope, coworker: coworker, option: option, confirmed: confirmed)
         }
@@ -67,11 +69,16 @@ final class AccessPage {
 
     func exception(_ workspace: Workspace, _ rule: Record, _ option: String) {
         let title = AccessAction.titles[rule.text("permission")] ?? "This"
-        choose(workspace, needs: AccessAction.needsConfirmation(rule, option: option), title: "Allow without asking?",
-               message: "\(title) in \(rule.text("name", "this place")): agents do this without asking you.") {
+        let scope = AccessAction.scope(of: rule), coworker = AccessAction.coworker(of: rule)
+        let standing = AccessAction.standing(rule, scope: scope, coworker: coworker)
+        choose(workspace, needs: AccessAction.needsConfirmation(rule, option: option, scope: scope, coworker: coworker),
+               title: standing ? "Make this a standing permission?" : "Allow without asking?",
+               message: standing ? Self.standingWords : "\(title) in \(rule.text("name", "this place")): agents do this without asking you.") {
             .exception(rule, option: option, confirmed: $0)
         }
     }
+
+    static let standingWords = "Work it starts on its own on this computer goes ahead when its review passes, without asking you, unless another rule of yours asks."
 }
 
 extension View {
@@ -121,6 +128,8 @@ struct AccessRulesSection: View {
     let rules: [Record]
     let page: AccessPage
     let workspace: Workspace
+    /// On one coworker's page: its id. Rules for every coworker are shown there, not changed.
+    var coworker: String? = nil
     @State private var resetting: Record?
 
     var body: some View {
@@ -129,18 +138,20 @@ struct AccessRulesSection: View {
                 ForEach(rules, id: \.ruleKey) { rule in
                     let permission = rule.text("permission")
                     let options = AccessAction.options(permission)
+                    let editable = AccessAction.editable(rule, onPageOf: coworker)
+                    let pill = StatePill(text: options.first { $0.value == AccessAction.option(of: rule) }?.label ?? rule.text("policy"),
+                                         tint: StatePill.tint(rule.object("answer").text("effective", rule.text("policy"))))
                     HStack {
                         RowTitle(title: AccessAction.titles[permission] ?? permission,
-                                 detail: [rule.text("name"), rule.object("coworker").text("name"), rule.object("limitedBy").text("words")]
-                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                 detail: [rule.text("name"), editable ? rule.object("coworker").text("name") : "For every coworker · change it in Access",
+                                          rule.object("limitedBy").text("words")].filter { !$0.isEmpty }.joined(separator: " · "))
                         Spacer()
-                        Menu {
-                            ForEach(options.indices, id: \.self) { i in Button(options[i].label) { page.exception(workspace, rule, options[i].value) } }
-                            Button("Reset", role: .destructive) { resetting = rule }
-                        } label: {
-                            StatePill(text: options.first { $0.value == AccessAction.option(of: rule) }?.label ?? rule.text("policy"),
-                                      tint: StatePill.tint(rule.object("answer").text("effective", rule.text("policy"))))
-                        }
+                        if editable {
+                            Menu {
+                                ForEach(options.indices, id: \.self) { i in Button(options[i].label) { page.exception(workspace, rule, options[i].value) } }
+                                Button("Reset", role: .destructive) { resetting = rule }
+                            } label: { pill }
+                        } else { pill }
                     }
                 }
             }
