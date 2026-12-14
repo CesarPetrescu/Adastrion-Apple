@@ -97,6 +97,32 @@ public struct DeliveryRow: Identifiable {
     public var retry: Bool { review && command.text("kind") == "prompt" && retryable }
 }
 
+/// The session page's reads (GET /api/chats/:id), numbered as they start, against Retry and Dismiss on its rows. Core
+/// takes a retry of a command it already cancelled as a new message, so a row acted on stays hidden until a read that
+/// began after the action's request ended comes back; any answer from a read begun earlier (or while one is on its way)
+/// is dropped whole, since it can hold the row as it was.
+public struct SessionReads {
+    private var started = 0, settledAfter = 0, acting = 0
+    private var hidden = Set<String>()
+    public init() {}
+
+    /// A read starts: its number, for `fresh` and `finish`.
+    public mutating func begin() -> Int { started += 1; return started }
+    /// Retry or Dismiss on a row: it hides now.
+    public mutating func act(on id: String) { hidden.insert(id); acting += 1 }
+    /// That action's request ended, sent or not: only reads begun from now on can say what became of the row.
+    public mutating func acted() { acting = max(0, acting - 1); settledAfter = started }
+    /// Whether a read's answer may be shown: none is on its way, and the read began after the last one ended.
+    public func fresh(_ read: Int) -> Bool { acting == 0 && read > settledAfter }
+    /// A read came back: true when its answer applies, which shows the rows it lists as they now are.
+    public mutating func finish(_ read: Int) -> Bool {
+        guard fresh(read) else { return false }
+        hidden.removeAll()
+        return true
+    }
+    public func hides(_ id: String) -> Bool { hidden.contains(id) }
+}
+
 /// A diff page's line with its old and new numbers.
 public struct DiffRow {
     public enum Kind { case hunk, add, del, ctx, meta }
@@ -249,6 +275,15 @@ public enum CodeSession {
         case "offline": return ("\(upper) is offline: it stops when it is back", false)
         default: return ("Stop: " + words(outcome).lowercased(), false)
         }
+    }
+
+    /// The copy of a session to decide by: the socket's (the workspace list) or the page's own read, whichever has the
+    /// higher controller revision; the read on a tie, since a revoked device, a boot to resume or an unconfirmed stop can
+    /// change without the revision. A socket change starts a new read, so a newer one there is read again.
+    public static func newer(_ socket: Record?, _ read: Record?) -> Record? {
+        guard let socket, let read else { return read ?? socket }
+        let a = socket.execution.number("controllerRevision") ?? -1, b = read.execution.number("controllerRevision") ?? -1
+        return a > b ? socket : read
     }
 
     /// Whether Stop is offered: a run, a message on its way, a stop the device has not confirmed, or a history Core cannot
