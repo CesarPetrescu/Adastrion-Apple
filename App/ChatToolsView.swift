@@ -27,8 +27,10 @@ struct ChatToolsView: View {
                 if let problem { Text(problem).foregroundStyle(.red) }
                 if busy { ProgressView() }
                 Section("Conversation") {
-                    Button("Workspace and full conversation",systemImage:"globe") {
-                        portal = chat.isCode ? .codeChat(chat.id) : .chat(chat.id)
+                    if chat.isCode {
+                        NavigationLink { CodeSessionView(workspace:workspace,chat:chat) } label: { Label("Code session",systemImage:"terminal") }
+                    } else {
+                        Button("Workspace and full conversation",systemImage:"globe") { portal = .chat(chat.id) }
                     }
                     if response.object("regenerate").flag("available") {
                         Button("Regenerate latest answer",systemImage:"arrow.triangle.2.circlepath") {
