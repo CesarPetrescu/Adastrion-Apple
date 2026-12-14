@@ -165,8 +165,16 @@ struct ConversationView: View {
                     if workspace.historyLoading { ProgressView() }
                     let posts = workspace.timeline.posts
                     if posts.isEmpty && !workspace.historyLoading {
-                        ContentUnavailableView("Start the conversation",systemImage:"bubble.left.and.bubble.right",
-                            description:Text(chat.text("model")))
+                        if workspace.historyFailed {
+                            ContentUnavailableView {
+                                Label("Messages didn't load",systemImage:"wifi.slash")
+                            } description: { Text("Check your connection, then try again.") } actions: {
+                                Button("Try again") { Task { await workspace.load(chat.id) } }
+                            }
+                        } else {
+                            ContentUnavailableView("Start the conversation",systemImage:"bubble.left.and.bubble.right",
+                                description:Text(chat.text("model")))
+                        }
                     }
                     ForEach(posts) { post in
                         PostView(api:workspace.api,post:post) { choose($0) }
@@ -185,6 +193,8 @@ struct ConversationView: View {
                 .frame(maxWidth:780,alignment:.leading).padding(18).frame(maxWidth:.infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Lazy rows and late-loading photos change height after a jump to "end"; the anchor keeps the newest message in view.
+            .defaultScrollAnchor(follow ? .bottom : .top)
             .onChange(of:matchID) {
                 if let matchID { reader.scrollTo(matchID,anchor:.center) }
             }
@@ -350,6 +360,9 @@ struct PostView: View {
                     .foregroundStyle(post.role == "user" ? Color.secondary : Color.indigo).font(.subheadline.bold())
                 ForEach(Array(post.photos.enumerated()),id:\.offset) { _,photo in
                     ConversationImage(api:api,source:photo)
+                }
+                ForEach(Array(post.files.enumerated()),id:\.offset) { _,name in
+                    Label(name,systemImage:"doc").font(.callout).foregroundStyle(.secondary)
                 }
                 if !post.text.isEmpty {
                     FormattedText(text:post.text).foregroundStyle(post.failed ? Color.red : Color.primary)

@@ -169,7 +169,14 @@ struct ClientView: View {
                 Button {
                     workspace.notice = nil
                     finish(chat)
-                } label: { Label(message.rawValue,systemImage:"bell") }
+                } label: {
+                    Label {
+                        VStack(alignment:.leading) {
+                            Text(message.rawValue)
+                            Text(chat.text("title","Untitled chat")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    } icon: { Image(systemName:"bell") }
+                }
                 Spacer()
                 Button("Dismiss",systemImage:"xmark") { workspace.notice = nil }.labelStyle(.iconOnly)
             }.font(.callout).padding().background(.bar)

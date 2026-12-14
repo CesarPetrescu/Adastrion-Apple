@@ -3,6 +3,23 @@ import XCTest
 @testable import AdastrionClient
 
 final class TranscriptTests: XCTestCase {
+    func testCoreFileBlocksAndImageNotesLeaveUserText() {
+        let agent = "Look\n\n<attachments>\n- /chat/uploads/0a1b2c3d-spec.pdf (1234 bytes, application/pdf)\n- /chat/uploads/0a1b2c3e-a b.txt (5 bytes, text/plain)\n</attachments>\n\n[Image: original 2048x1536, displayed at 2000x1500.]"
+        XCTAssertEqual(Post.splitAttachments(agent).text, "Look")
+        XCTAssertEqual(Post.splitAttachments(agent).files, ["spec.pdf", "a b.txt"])
+        let chat = "Summarize\n\n<attachment name=\"notes.md\" mime=\"text/markdown\">\n# hi\n</attachment>"
+        XCTAssertEqual(Post.splitAttachments(chat).text, "Summarize")
+        XCTAssertEqual(Post.splitAttachments(chat).files, ["notes.md"])
+        XCTAssertEqual(Post.splitAttachments("Share test\n\n[Image: original 946x2048, displayed at 924x2000.]").text, "Share test")
+        XCTAssertEqual(Post.splitAttachments("[Image: original 946x2048, displayed at 924x2000.]").text, "")
+        // Typed text that only looks similar stays, and assistant messages are never touched.
+        XCTAssertEqual(Post.splitAttachments("See [Image: x] here").text, "See [Image: x] here")
+        let reply = Post(Record(["role":"assistant","timestamp":1,"content":chat]))
+        XCTAssertEqual(reply.text, chat)
+        XCTAssertTrue(reply.files.isEmpty)
+        XCTAssertEqual(Post(Record(["role":"user","timestamp":2,"content":chat])).files, ["notes.md"])
+    }
+
     func testFindInConversationKeepsTheOriginalTimeline() {
         var t = Transcript()
         let rows: [[String:Any]] = [

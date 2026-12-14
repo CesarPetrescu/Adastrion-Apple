@@ -178,6 +178,8 @@ final class Workspace {
     var sending = Set<String>()
     var busy = false
     var historyLoading = false
+    /// The last full load of the open chat failed (offline, server error): the view says so instead of "Start the conversation".
+    var historyFailed = false
     var scrollEvent = 0
     private var generation = UUID()
     private var reloadID = UUID()
@@ -402,6 +404,7 @@ final class Workspace {
         var query = ["limit":"80"]
         if older, let before = timeline.before { query["before"] = before }
         historyLoading = true
+        if !older { historyFailed = false }
         defer { if generation == stamp { historyLoading = false } }
         do {
             let response = try await api.call("/api/chats/\(id)", query: query)
@@ -412,7 +415,9 @@ final class Workspace {
         } catch {
             guard stamp == generation, !Task.isCancelled else { return }
             if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) }
-            report(error)
+            if !older && selected == id { historyFailed = true }
+            // Offline already shows in the chat's banner and empty state; an alert on every chat opened adds nothing.
+            if link.online || error is CoreError { report(error) }
         }
     }
 

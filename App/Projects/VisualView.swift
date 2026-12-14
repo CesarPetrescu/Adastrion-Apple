@@ -135,8 +135,7 @@ private struct VisualBlock: View {
     }
 
     private func markdown(_ text: String) -> some View {
-        Text((try? AttributedString(markdown:text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
-            .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+        MathMarkdown(text:text).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
     }
 
     private func stat(_ item: Record) -> some View {

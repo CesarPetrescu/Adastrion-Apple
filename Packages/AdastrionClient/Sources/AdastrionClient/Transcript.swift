@@ -16,6 +16,8 @@ public struct Post: Identifiable {
     var visualCalls: [String]
     public var tool: String
     public var failed: Bool
+    /// Names of files Core inlined into a user message; `text` no longer holds their blocks.
+    public var files: [String] = []
 
     init(_ message: Record, fallback: String = UUID().uuidString) {
         role = message.text("role")
@@ -41,7 +43,31 @@ public struct Post: Identifiable {
         text = message.text("content", plain)
         if role == "bashExecution" { text = message.text("command") + "\n" + message.text("output") }
         if text.isEmpty { text = message.text("summary", message.text("errorMessage")) }
+        if role == "user" { (text, files) = Post.splitAttachments(text) }
         if !tool.isEmpty { text = String(text.prefix(12_000)) }
+    }
+
+    // Core's prompt markers (a chat file block, or an agent's upload list) and pi's trailing "[Image: …]" resize notes.
+    private static let attachmentBlocks = try! NSRegularExpression(pattern:
+        #"\n\n<attachments>\n[\s\S]*?\n</attachments>(?=(?:\n+\[Image: [^\n]*\])*$)|\n\n<attachment name="([^"]+)" mime="[^"]*">\n[\s\S]*?\n</attachment>"#)
+    private static let uploadLine = try! NSRegularExpression(pattern: #"(?m)^- /chat/uploads/(.+?) \(\d+ bytes"#)
+    private static let imageNotes = try! NSRegularExpression(pattern: #"(?:(?:^|\n+)\[Image: [^\n]*\])+$"#)
+
+    /// The text a person typed and the files Core inlined after it, as the web and Android clients show them.
+    static func splitAttachments(_ raw: String) -> (text: String, files: [String]) {
+        let all = raw as NSString
+        var text = "", files: [String] = [], last = 0
+        for match in attachmentBlocks.matches(in: raw, range: NSRange(location: 0, length: all.length)) {
+            text += all.substring(with: NSRange(location: last, length: match.range.location - last))
+            last = NSMaxRange(match.range)
+            if match.range(at: 1).location != NSNotFound { files.append(all.substring(with: match.range(at: 1))); continue }
+            let block = all.substring(with: match.range) as NSString
+            files += uploadLine.matches(in: block as String, range: NSRange(location: 0, length: block.length))
+                .map { block.substring(with: $0.range(at: 1)) }
+        }
+        text += all.substring(from: last)
+        text = imageNotes.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
+        return (text, files.map { $0.replacingOccurrences(of: "^[0-9a-f]{8}-", with: "", options: .regularExpression) })
     }
 }
 

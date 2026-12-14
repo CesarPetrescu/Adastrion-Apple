@@ -164,7 +164,17 @@ struct MathMarkdown: View {
         else { return nil }
         context.scaleBy(x:scale, y:scale)
         context.translateBy(x:pad, y:pad)
+        // SwiftMath strokes fraction and root bars and sets glyph colours through the current UIKit/AppKit context.
+        #if os(macOS)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext:context, flipped:false)
         list.draw(context)
+        NSGraphicsContext.restoreGraphicsState()
+        #else
+        UIGraphicsPushContext(context)
+        list.draw(context)
+        UIGraphicsPopContext()
+        #endif
         guard let image = context.makeImage() else { return nil }
         return (image:image, descent:list.descent + pad)
     }

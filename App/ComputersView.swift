@@ -104,6 +104,7 @@ private struct StartCodeView: View {
             Button("Start Pi session") { Task { await start() } }.buttonStyle(.borderedProminent)
         }
         .formStyle(.grouped)
+        .scrollDismissesKeyboard(.interactively)
         .onChange(of:objective) { _,_ in key = UUID() }
         .onChange(of:worktree) { _,_ in key = UUID() }
         .onChange(of:model) { _,_ in key = UUID() }
