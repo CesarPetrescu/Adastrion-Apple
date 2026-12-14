@@ -148,6 +148,21 @@ final class ReachTests: XCTestCase {
         XCTAssertEqual(cards.posts.map { $0.map(\.id) }, [tapped])
         XCTAssertEqual(cards.offered(cards.posts![0]), [])
     }
+
+    /// Verify round: an answer Core refused (4xx) moved nothing, so the card offers its answers again even if the reload
+    /// fails; only the newest read may report a failure over the list.
+    func testARefusedAnswerOffersTheCardAgain() {
+        let card = post(["canRemember": [["policy": "deny", "level": "chat", "revision": 1]]])
+        var cards = ReachCards()
+        XCTAssertTrue(cards.apply([card], read: cards.begin()))
+        let older = cards.begin()
+        cards.sent(card.id)
+        cards.refused(card.id)
+        XCTAssertEqual(cards.offered(card), [.allowOnce, .decline, .dontAllowHere])
+        let newest = cards.begin()
+        XCTAssertFalse(cards.current(older))
+        XCTAssertTrue(cards.current(newest))
+    }
 }
 
 // R2: two saved messages with one role and time both show, on one page and across pages; the same entry shows once;

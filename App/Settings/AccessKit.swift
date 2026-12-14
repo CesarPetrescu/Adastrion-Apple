@@ -61,7 +61,7 @@ final class AccessPage {
         let standing = AccessAction.standing(line, scope: scope, coworker: coworker)
         choose(workspace, needs: AccessAction.needsConfirmation(line, option: option, scope: scope, coworker: coworker),
                title: standing ? "Make this a standing permission?" : "Allow without asking?",
-               message: standing ? Self.standingWords : "\(title): agents do this without asking you. You can change it here at any time.") { confirmed in
+               message: standing ? Self.standingWords(option) : "\(title): agents do this without asking you. You can change it here at any time.") { confirmed in
             guard let scope else { return AccessAction.rule(line, option: option, confirmed: confirmed) }
             return AccessAction.place(line, scope: scope, coworker: coworker, option: option, confirmed: confirmed)
         }
@@ -73,12 +73,16 @@ final class AccessPage {
         let standing = AccessAction.standing(rule, scope: scope, coworker: coworker)
         choose(workspace, needs: AccessAction.needsConfirmation(rule, option: option, scope: scope, coworker: coworker),
                title: standing ? "Make this a standing permission?" : "Allow without asking?",
-               message: standing ? Self.standingWords : "\(title) in \(rule.text("name", "this place")): agents do this without asking you.") {
+               message: standing ? Self.standingWords(option) : "\(title) in \(rule.text("name", "this place")): agents do this without asking you.") {
             .exception(rule, option: option, confirmed: $0)
         }
     }
 
-    static let standingWords = "Work it starts on its own on this computer goes ahead when its review passes, without asking you, unless another rule of yours asks."
+    /// The page names the coworker and the computer; this names how long, as the web's confirmation does.
+    static func standingWords(_ option: String) -> String {
+        let until = ["allowHour": "For the next hour, w", "allowToday": "Until the end of today, w"][option] ?? "Until you change it, w"
+        return until + "ork it starts on its own on this computer goes ahead when its review passes, without asking you, unless another rule of yours asks."
+    }
 }
 
 extension View {

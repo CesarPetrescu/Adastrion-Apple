@@ -85,6 +85,10 @@ public struct ReachCards {
     public mutating func begin() -> Int { reads += 1; return reads }
     /// An answer went out, or may have: its card waits for a fresh read, and reads already in flight no longer apply.
     public mutating func sent(_ id: String) { answered.insert(id); reads += 1 }
+    /// Core refused the answer (4xx): it moved nothing, so the card offers its answers again.
+    public mutating func refused(_ id: String) { answered.remove(id) }
+    /// Whether `read` is still the newest read: an older one that fails says nothing about the list on screen.
+    public func current(_ read: Int) -> Bool { read == reads }
     /// A read's posts, kept only when no read or answer started after it.
     public mutating func apply(_ next: [Record], read: Int) -> Bool {
         guard read == reads else { return false }

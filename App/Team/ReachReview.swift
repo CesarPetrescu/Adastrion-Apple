@@ -132,7 +132,8 @@ struct ReachReview: View {
                 cards.sent(post.id)
                 _ = try await change.send(using:workspace.api)
             }
-            catch let error as CoreError where error.code == "consent_stale" { failure = "This changed, review again." }
+            catch let error as CoreError where error.code == "consent_stale" { cards.refused(post.id); failure = "This changed, review again." }
+            catch let error as CoreError where (400..<500).contains(error.status) { cards.refused(post.id); failure = error.localizedDescription }
             catch { failure = error.localizedDescription }
             await load()
             if let failure { problem = failure }
@@ -145,6 +146,6 @@ struct ReachReview: View {
         do {
             let next = try await workspace.api.reachPosts(task:task,keep:[tapped].compactMap { $0 } + (cards.posts ?? []).map(\.id))
             if cards.apply(next,read:read) { problem = nil }
-        } catch { problem = error.localizedDescription }
+        } catch { if cards.current(read) { problem = error.localizedDescription } }
     }
 }
