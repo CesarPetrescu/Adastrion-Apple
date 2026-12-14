@@ -14,9 +14,8 @@ struct CodeSessionView: View {
     @State private var confirmed = Set<String>()
     @State private var running = false
     @State private var deviceStop = false
-    /// Commands just retried or dismissed: hidden until a read that began after the action, so a refresh that fails or
-    /// raced it cannot offer the same retry twice (Core would send a second copy).
-    @State private var retired = Set<String>()
+    /// Numbered reads against Retry and Dismiss: an acted-on row stays hidden until a read begun after the action comes back.
+    @State private var reads = SessionReads()
     @State private var history: String?
     @State private var failure: String?
     @State private var texts: [String: String] = [:]
@@ -26,13 +25,15 @@ struct CodeSessionView: View {
     @State private var copied = false
     @State private var activity = ScreenActivity()
 
-    /// Socket frames keep the workspace's copy current; the page's own read stands in for a chat the list lacks.
-    private var live: Record { workspace.chats.first { $0.id == chat.id } ?? fetched ?? chat }
+    /// Socket frames keep the workspace's copy current; the page decides by it or its own read, whichever is newer.
+    private var socket: Record? { workspace.chats.first { $0.id == chat.id } }
+    private var live: Record { CodeSession.newer(socket, fetched) ?? chat }
     private var known: CodeNames { names ?? CodeNames(devices: workspace.devices, workspaces: workspace.folders, named: false) }
+    /// A change on the socket's copy reads the session again.
     private var refreshKey: String {
-        let ex = live.execution
-        return [live.text("status"), CodeSession.connection(ex), String(ex.number("controllerRevision") ?? -1),
-                String(ex.object("queue").number("ahead") ?? -1), ex.flag("stopUnconfirmed") ? "stop" : "", live.text("updatedAt")].joined(separator: "|")
+        let source = socket ?? chat, ex = source.execution
+        return [source.text("status"), CodeSession.connection(ex), String(ex.number("controllerRevision") ?? -1),
+                String(ex.object("queue").number("ahead") ?? -1), ex.flag("stopUnconfirmed") ? "stop" : "", source.text("updatedAt")].joined(separator: "|")
     }
 
     var body: some View {
@@ -40,7 +41,7 @@ struct CodeSessionView: View {
         let details = CodeSessionDetails(chat: session, names: known, client: workspace.controller)
         let device = known.deviceName(ex)
         let rows = CodeSession.delivery(commands, confirmed: confirmed, connection: details.connection, device: device, folder: details.folder,
-                                        bootWaiting: ex.object("liveBoot").flag("resumeRequired")).filter { !retired.contains($0.id) }
+                                        bootWaiting: ex.object("liveBoot").flag("resumeRequired")).filter { !reads.hides($0.id) }
         let canStop = CodeSession.canStop(session, running: running || (workspace.selected == session.id && workspace.timeline.running),
                                           stopUnconfirmed: deviceStop, historyUnavailable: history != nil, rows: rows)
         List {
@@ -170,20 +171,19 @@ struct CodeSessionView: View {
 
     private func load() async {
         if names == nil, let reply = try? await workspace.api.call("/api/code/names") { names = CodeNames(reply) }
-        let settled = retired
+        let read = reads.begin()
         do {
             let detail = try await workspace.api.call("/api/chats/\(chat.id)", query: ["limit": "40"])
-            guard !Task.isCancelled, detail.object("chat").id == chat.id else { return }
+            guard !Task.isCancelled, detail.object("chat").id == chat.id, reads.finish(read) else { return }
             fetched = detail.object("chat")
             commands = detail.records("commands")
             confirmed = Set(detail.records("messages").map { $0.object("message").text("commandId") }.filter { !$0.isEmpty })
             running = detail.object("run").flag("running")
             deviceStop = detail.object("run").object("device").flag("stopUnconfirmed")
-            retired.subtract(settled)
             history = nil
             failure = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, reads.fresh(read) else { return }
             if let reason = CodeSession.historyUnavailable(error) { history = reason }
             else if (error as? CoreError)?.status == 401 { workspace.report(error) }
             else { failure = error.localizedDescription }
@@ -197,13 +197,13 @@ struct CodeSessionView: View {
         }
     }
 
-    /// Done or not, the row goes until the page reads the commands again: a retry whose answer was lost may have been sent.
+    /// Done or not, the row goes until a read begun after the request ended: a retry whose answer was lost may have been sent.
     private func recover(_ action: DeliveryAction, _ command: Record) {
-        guard !retired.contains(command.id) else { return }
-        retired.insert(command.id)
+        guard !reads.hides(command.id) else { return }
+        reads.act(on: command.id)
         activity.run {
-            do { _ = try await action.change(for: command, in: chat.id).send(using: workspace.api) }
-            catch { await load(); throw error }
+            do { _ = try await action.change(for: command, in: chat.id).send(using: workspace.api); reads.acted() }
+            catch { reads.acted(); await load(); throw error }
             await load()
             await workspace.load(chat.id)
         }

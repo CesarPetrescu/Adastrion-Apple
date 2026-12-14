@@ -206,4 +206,47 @@ final class CodeSessionTests: XCTestCase {
         XCTAssertFalse(stop(try chat(#""connection":"revoked""#), running: true, unconfirmed: true, history: true))
         XCTAssertFalse(stop(idle.merging(["workItemId": UUID().uuidString]), running: true))
     }
+
+    /// Verify 05 #7: a read begun before Retry or during its request never brings the row back; one begun after it does.
+    func testReadsBegunBeforeAnActionAreDropped() {
+        var reads = SessionReads()
+        let before = reads.begin()
+        reads.act(on: "c1")
+        let during = reads.begin()
+        XCTAssertTrue(reads.hides("c1"))
+        XCTAssertFalse(reads.finish(during), "answered while the request is out")
+        reads.acted()
+        XCTAssertFalse(reads.finish(before), "began before Retry")
+        XCTAssertFalse(reads.finish(during), "began during Retry's request")
+        XCTAssertFalse(reads.fresh(during), "its error is old news too")
+        let after = reads.begin()
+        XCTAssertTrue(reads.fresh(after))
+        XCTAssertTrue(reads.hides("c1"), "a failed later read leaves the row hidden")
+        XCTAssertTrue(reads.finish(after))
+        XCTAssertFalse(reads.hides("c1"))
+    }
+
+    /// Verify 05 #9 and #10: Stop and Retry follow the newer of the socket's copy and the session read.
+    func testNewerCopyDecidesStopAndRetry() throws {
+        let id = UUID().uuidString
+        let recovery = try record(#"{"id":"\#(id)","chatId":"\#(chatID)","kind":"prompt","source":"chat","state":"recovery","note":"","createdAt":"2026-12-14T10:03:00Z","text":"Fix"}"#)
+        func decide(_ live: Record) -> (retry: Bool, stop: Bool) {
+            let ex = live.execution
+            let rows = CodeSession.delivery([recovery], confirmed: [], connection: CodeSession.connection(ex), device: nil, folder: nil,
+                                            bootWaiting: ex.object("liveBoot").flag("resumeRequired"))
+            return (rows.first?.retry ?? false, CodeSession.canStop(live, running: false, stopUnconfirmed: false, historyUnavailable: false, rows: rows))
+        }
+        let socket = try chat(#""connection":"online","controllerRevision":2"#)
+        XCTAssertEqual(decide(try XCTUnwrap(CodeSession.newer(socket, nil))).retry, true)
+        let revoked = try chat(#""connection":"revoked","controllerRevision":3"#)
+        XCTAssertEqual(decide(try XCTUnwrap(CodeSession.newer(socket, revoked))).retry, false)
+        let boot = try chat(#""connection":"online","controllerRevision":3,"liveBoot":{"resumeRequired":true}"#)
+        XCTAssertEqual(decide(try XCTUnwrap(CodeSession.newer(socket, boot))).retry, false)
+        let stopping = try chat(#""connection":"online","controllerRevision":2,"stopUnconfirmed":true"#)
+        XCTAssertEqual(decide(try XCTUnwrap(CodeSession.newer(socket, stopping))).stop, true, "same revision: the read is newer")
+        let later = try chat(#""connection":"online","controllerRevision":4"#)
+        XCTAssertEqual(decide(try XCTUnwrap(CodeSession.newer(later, revoked))).retry, true, "a later socket frame wins")
+        XCTAssertNil(CodeSession.newer(nil, nil))
+        XCTAssertEqual(CodeSession.newer(nil, revoked)?.execution.text("connection"), "revoked")
+    }
 }

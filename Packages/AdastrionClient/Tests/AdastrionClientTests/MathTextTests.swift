@@ -111,4 +111,16 @@ final class MathTextTests: XCTestCase {
         for plain in ["Pay $.50–$1.00 today", "From $a+$5 on", "Tip $.5 or $2"] { XCTAssertEqual(MathText.segments(plain), [.text(plain)], plain) }
         XCTAssertEqual(formulas("Costs $.50, and $x$ is math"), [.formula("x", display:false)])
     }
+
+    /// Verify 05 new 1: SwiftMath 1.7.3 draws `\varsigma` as ρ, so a final sigma keeps the source.
+    func testFinalSigmaKeepsItsSource() {
+        XCTAssertNil(MathText.safeTeX("σ+ς"))
+        XCTAssertEqual(MathText.safeTeX("σ"), #"{\sigma}"#)
+    }
+
+    /// Verify 05 new 3: an unmatched `$` before a price stops at the price instead of swallowing it.
+    func testAPriceEndsAnOpenDollar() {
+        XCTAssertEqual(MathText.segments("Quote $XYZ at $5 ($x$ fee)"),
+                       [.text("Quote $XYZ at $5 ("), .formula("x", display:false), .text(" fee)")])
+    }
 }

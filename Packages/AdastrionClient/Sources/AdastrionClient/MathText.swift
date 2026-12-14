@@ -60,7 +60,7 @@ public enum MathText {
                 var next = [Int](repeating: -1, count: s.count + 2)
                 for p in stride(from: s.count - 1, through: 0, by: -1) {
                     if has(close, at:p) && (close != "$" || !price(p)) { next[p] = p }
-                    else if close == "$" && (s[p].isNewline || s[p] == "`") { next[p] = -1 }
+                    else if close == "$" && (s[p].isNewline || s[p] == "`" || price(p)) { next[p] = -1 }   // a price ends the search
                     else { next[p] = next[p + (s[p] == "\\" ? 2 : 1)] }
                 }
                 closers[close] = next
@@ -162,7 +162,8 @@ public enum MathText {
     static let subscripts: [Character: Character] = ["₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4", "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9"]
     /// Letters SwiftMath draws besides ASCII and Cyrillic.
     static let accented = Set("áéíóúýàèìòùâêîôûäëïöüÿãñõçøåæœßÁÉÍÓÚÝÀÈÌÒÙÂÊÎÔÛÄËÏÖÜÃÑÕÇØÅÆŒ")
-    /// Unicode a model writes in TeX, as TeX. Braces keep a command apart from a letter after it.
+    /// Unicode a model writes in TeX, as TeX. Braces keep a command apart from a letter after it. No final sigma:
+    /// SwiftMath 1.7.3's `\varsigma` draws ρ.
     static let symbols: [Character: String] = {
         var map: [Character: String] = ["≤": "\\leq", "≥": "\\geq", "≠": "\\neq", "±": "\\pm", "∓": "\\mp", "×": "\\times", "÷": "\\div",
             "·": "\\cdot", "⋅": "\\cdot", "∞": "\\infty", "→": "\\rightarrow", "←": "\\leftarrow", "↔": "\\leftrightarrow",
@@ -171,7 +172,7 @@ public enum MathText {
             "∇": "\\nabla", "∑": "\\sum", "∏": "\\prod", "∫": "\\int", "…": "\\ldots",
             "α": "\\alpha", "β": "\\beta", "γ": "\\gamma", "δ": "\\delta", "ε": "\\varepsilon", "ϵ": "\\epsilon", "ζ": "\\zeta",
             "η": "\\eta", "θ": "\\theta", "ϑ": "\\vartheta", "ι": "\\iota", "κ": "\\kappa", "λ": "\\lambda", "μ": "\\mu", "ν": "\\nu",
-            "ξ": "\\xi", "π": "\\pi", "ϖ": "\\varpi", "ρ": "\\rho", "ϱ": "\\varrho", "σ": "\\sigma", "ς": "\\varsigma", "τ": "\\tau",
+            "ξ": "\\xi", "π": "\\pi", "ϖ": "\\varpi", "ρ": "\\rho", "ϱ": "\\varrho", "σ": "\\sigma", "τ": "\\tau",
             "υ": "\\upsilon", "φ": "\\varphi", "ϕ": "\\phi", "χ": "\\chi", "ψ": "\\psi", "ω": "\\omega", "Γ": "\\Gamma", "Δ": "\\Delta",
             "Θ": "\\Theta", "Λ": "\\Lambda", "Ξ": "\\Xi", "Π": "\\Pi", "Σ": "\\Sigma", "Υ": "\\Upsilon", "Φ": "\\Phi", "Ψ": "\\Psi",
             "Ω": "\\Omega", "′": "^{\\prime}", "″": "^{\\prime\\prime}", "°": "^{\\circ}"].mapValues { $0.hasPrefix("\\") ? "{" + $0 + "}" : $0 }
