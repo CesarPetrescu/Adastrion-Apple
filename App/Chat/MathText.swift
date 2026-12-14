@@ -123,13 +123,15 @@ struct MathMarkdown: View {
         guard keep else { return draw(tex, display:display, size:size, scale:scale, dark:dark) }
         let key = "\(display) \(size) \(scale) \(dark) \(tex)" as NSString
         if let entry = cache.object(forKey:key) { return entry.image.map { (image:$0, descent:entry.descent) } }
-        let drawn = MathText.safeTeX(tex).flatMap { draw($0, display:display, size:size, scale:scale, dark:dark) }
+        let drawn = draw(tex, display:display, size:size, scale:scale, dark:dark)
         let bytes = drawn.map { $0.image.bytesPerRow * $0.image.height } ?? 0
         cache.setObject(Entry(drawn?.image, drawn?.descent ?? 0), forKey:key, cost:max(bytes, key.length * 2))
         return drawn
     }
 
     private static func draw(_ tex: String, display: Bool, size: CGFloat, scale: CGFloat, dark: Bool) -> (image: CGImage, descent: CGFloat)? {
+        // Every path, cached or not (temporary chats skip the cache), passes the guard before SwiftMath sees the TeX.
+        guard let tex = MathText.safeTeX(tex) else { return nil }
         let label = MTMathUILabel(frame:.zero)
         label.labelMode = display ? .display : .text
         label.textAlignment = .left
