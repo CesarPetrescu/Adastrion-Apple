@@ -14,6 +14,13 @@ public enum AdminAction {
     case premium(userID: String, on: Bool), verified(userID: String, on: Bool)
     case apiPolicy(enabled: Bool?, maxKeys: Int?, revision: Int)
     case ledger(enabled: Bool), ledgerTest
+    /// The Server Ledger's form: address, a new key (empty keeps the saved one) and the research options.
+    case ledgerSave(url: String, key: String, options: [String:Any])
+    /// A Ledger project runs for this person; nil removes the route.
+    case ledgerRoute(slug: String, userID: String?)
+    /// One person's API limit per day: nil is the maximum, 0 turns the API off for them.
+    case apiAccount(userID: String, cap: Int?, revision: Int)
+    case revokeApiKeys(userID: String)
     case lookup(String)
 
     public func change() throws -> Change {
@@ -65,12 +72,30 @@ public enum AdminAction {
             return Change("/api/admin/api-keys","PATCH",body)
         case .ledger(let on): return Change("/api/admin/research","PATCH",["enabled":on])
         case .ledgerTest: return Change("/api/admin/research/test")
+        case let .ledgerSave(url,key,options):
+            guard let origin = ResearchAction.ledgerOrigin(url) else { throw CoreError("Use the Ledger's HTTPS address, such as https://ledger.example.com.") }
+            var body = try ResearchAction.options(options).change().body ?? [:]
+            body["url"] = origin
+            let key = key.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !key.isEmpty { body["apiKey"] = key }
+            return Change("/api/admin/research","PATCH",body)
+        case let .ledgerRoute(slug,user):
+            let slug = slug.trimmingCharacters(in:.whitespaces)
+            guard slug.range(of:"^[a-z0-9][a-z0-9-]{1,63}$",options:.regularExpression) != nil else { throw CoreError("Use the Ledger project slug.") }
+            return Change("/api/admin/research/route","PUT",["slug":slug,"userId":try user.map(id) ?? NSNull()])
+        case let .apiAccount(user,cap,revision):
+            if let cap, !(0...Self.accountDailyMax).contains(cap) { throw CoreError("Enter 0 to \(Self.accountDailyMax.formatted()), or leave it empty.") }
+            return Change("/api/admin/users/" + (try id(user)) + "/api-keys","PATCH",["expectedRevision":revision,"overrideDailyTokenCap":cap ?? NSNull()])
+        case .revokeApiKeys(let user): return Change("/api/admin/users/" + (try id(user)) + "/api-keys/revoke-all","POST",[:])
         case .lookup(let reference):
             let value = reference.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !value.isEmpty, value.count <= 64 else { throw CoreError("Enter an error reference, such as AD-….") }
             return Change("/api/admin/diagnostics/lookup","POST",["reference":value])
         }
     }
+
+    /// Tokens a day one account may use through the API, all its keys together.
+    public static let accountDailyMax = 2_000_000_000
 
     public static let reachLevels = [("off","Off"),("pilot","Pilot"),("chats","Chats"),("chats_and_code","Chats and Code")]
 }
