@@ -119,4 +119,33 @@ final class FormulaTests: XCTestCase {
         XCTAssertEqual(tenths.settle(-5), -1)
         XCTAssertEqual(input(["kind": "stepper", "value": 3]).settle(1e300), 1e300)
     }
+
+    /// Review 05 #3: doubling a string cannot grow past the caps; the field fails instead.
+    func testTextIsCappedByBytes() {
+        var values: [String: Any] = ["v0": "on ? 'abcdefgh' : ''"]
+        for n in 1...15 { values["v\(n)"] = "v\(n - 1) + v\(n - 1)" }
+        let spec = Record(["values": values, "blocks": [["type": "input", "id": "on", "kind": "toggle", "value": false]]])
+        let env = Formula.environment(spec, touched: ["on": .bool(true)])
+        guard case .text(let largest)? = env["v13"] else { return XCTFail("v13 is 64 KiB") }
+        XCTAssertEqual(largest.utf8.count, 65_536)
+        XCTAssertNil(env["v14"], "128 KiB is past the cap")
+        XCTAssertNil(env["v15"])
+        XCTAssertEqual(Formula.interpolate("{{v13}}{{v13}}", env), "—")
+        XCTAssertEqual(Formula.interpolate("{{v12}}", env).utf8.count, 32_768)
+        let wide = Formula.values(["a": "s + ''", "b": "s + ''", "c": "s + ''", "d": "s + ''", "e": "s + ''"],
+                                  ["s": .text(String(repeating: "x", count: 60_000))])
+        XCTAssertEqual(wide.failed.count, 1, "a fifth 60 KB value is past 256 KB in all")
+    }
+
+    /// Review 05 #13: a series is parsed once per curve, not once per point.
+    func testCurveParsesItsSeriesOnce() {
+        let fn = "x" + String(repeating: " ", count: 590)   // slow to read, quick to evaluate
+        let domain = Record(["from": 0, "to": 500, "step": 1])
+        func time(_ work: () -> Void) -> TimeInterval { let start = Date(); work(); return Date().timeIntervalSince(start) }
+        let perPoint = time { for i in 0...500 { _ = try? Formula.evaluate(fn, ["x": .number(Double(i))]) } }
+        var points = 0
+        let once = time { points = Formula.curve(fn, domain: domain, [:]).count }
+        XCTAssertEqual(points, 501)
+        XCTAssertLessThan(once * 10, perPoint)
+    }
 }

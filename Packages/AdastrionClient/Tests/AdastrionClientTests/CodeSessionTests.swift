@@ -175,4 +175,35 @@ final class CodeSessionTests: XCTestCase {
         XCTAssertEqual(CodeSession.diffEmpty(Record(["baseline": "none"]), rows: 0), "Its start is unknown, so there is nothing to compare with.")
         XCTAssertEqual(CodeSession.diffSummary(Record(["baseline": "start"])), "Not changed in this run")
     }
+
+    /// Review 05 #6, #10: a matched prompt Core moved to review keeps its row; Retry only where Core would take it.
+    func testReviewedPromptKeepsItsRowAndRetryFollowsDeviceAndBoot() throws {
+        let id = UUID().uuidString
+        let recovery = try record(#"{"id":"\#(id)","chatId":"\#(chatID)","kind":"prompt","source":"chat","state":"recovery","note":"","createdAt":"2026-12-14T10:03:00Z","text":"Fix"}"#)
+        let rows = CodeSession.delivery([recovery], confirmed: [id], connection: "online", device: "Studio", folder: "web")
+        let row = try XCTUnwrap(rows.first, "in the transcript, and blocking new messages until reviewed")
+        XCTAssertEqual([row.id], [id])
+        XCTAssertEqual([row.retry, row.review], [true, true])
+        XCTAssertTrue(CodeSession.delivery([recovery.merging(["state": "sent"])], confirmed: [id], connection: "online", device: nil, folder: nil).isEmpty)
+        let revoked = CodeSession.delivery([recovery], confirmed: [], connection: "revoked", device: nil, folder: nil)
+        XCTAssertEqual([revoked[0].retry, revoked[0].review], [false, true], "Core refuses a signed-out device: Dismiss only")
+        let boot = CodeSession.delivery([recovery], confirmed: [], connection: "online", device: nil, folder: nil, bootWaiting: true)
+        XCTAssertEqual([boot[0].retry, boot[0].review], [false, true])
+        XCTAssertTrue(CodeSession.delivery([recovery], confirmed: [], connection: "offline", device: nil, folder: nil)[0].retry, "offline, it queues")
+    }
+
+    /// Review 05 #9: Stop for a hidden queue or an unconfirmed stop; never for a signed-out device or a work item.
+    func testStopEligibility() throws {
+        let idle = try chat(#""connection":"online""#)
+        func stop(_ chat: Record, running: Bool = false, unconfirmed: Bool = false, history: Bool = false) -> Bool {
+            CodeSession.canStop(chat, running: running, stopUnconfirmed: unconfirmed, historyUnavailable: history, rows: [])
+        }
+        XCTAssertFalse(stop(idle))
+        XCTAssertTrue(stop(idle, history: true), "Core sent no commands: a queued message may be hidden")
+        XCTAssertTrue(stop(idle, unconfirmed: true))
+        XCTAssertTrue(stop(try chat(#""connection":"online","stopUnconfirmed":true"#)))
+        XCTAssertTrue(stop(idle, running: true))
+        XCTAssertFalse(stop(try chat(#""connection":"revoked""#), running: true, unconfirmed: true, history: true))
+        XCTAssertFalse(stop(idle.merging(["workItemId": UUID().uuidString]), running: true))
+    }
 }

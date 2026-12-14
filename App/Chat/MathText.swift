@@ -103,14 +103,19 @@ struct MathMarkdown: View {
     }
 }
 
-/// Draws TeX with SwiftMath into a bitmap, cached by formula, mode, size, scale and colour scheme.
+/// Draws TeX with SwiftMath into a bitmap, cached by formula, mode, size, scale and colour scheme. Only TeX that
+/// `MathText.safeTeX` lets through reaches SwiftMath, and only images within `MathText.bitmap`'s size are drawn.
 @MainActor private enum FormulaImage {
     private final class Entry {
         let image: CGImage?
         let descent: CGFloat
         init(_ image: CGImage?, _ descent: CGFloat) { self.image = image; self.descent = descent }
     }
-    private static let cache = NSCache<NSString, Entry>()
+    private static let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.totalCostLimit = 48 << 20
+        return cache
+    }()
     private static let pad: CGFloat = 1
 
     /// The image's baseline sits `descent` points above its bottom edge. Nil when SwiftMath cannot read the TeX.
@@ -118,8 +123,9 @@ struct MathMarkdown: View {
         guard keep else { return draw(tex, display:display, size:size, scale:scale, dark:dark) }
         let key = "\(display) \(size) \(scale) \(dark) \(tex)" as NSString
         if let entry = cache.object(forKey:key) { return entry.image.map { (image:$0, descent:entry.descent) } }
-        let drawn = draw(tex, display:display, size:size, scale:scale, dark:dark)
-        cache.setObject(Entry(drawn?.image, drawn?.descent ?? 0), forKey:key)
+        let drawn = MathText.safeTeX(tex).flatMap { draw($0, display:display, size:size, scale:scale, dark:dark) }
+        let bytes = drawn.map { $0.image.bytesPerRow * $0.image.height } ?? 0
+        cache.setObject(Entry(drawn?.image, drawn?.descent ?? 0), forKey:key, cost:max(bytes, key.length * 2))
         return drawn
     }
 
@@ -149,9 +155,9 @@ struct MathMarkdown: View {
         #endif
         guard let list = label.displayList, list.width > 0 else { return nil }
         // A bitmap context is y-up like SwiftMath's own drawing, so no flip is needed.
-        let width = Int(((label.frame.width + 2 * pad) * scale).rounded(.up))
-        let height = Int(((label.frame.height + 2 * pad) * scale).rounded(.up))
-        guard let context = CGContext(data:nil, width:width, height:height, bitsPerComponent:8, bytesPerRow:0,
+        guard let pixels = MathText.bitmap(width:Double(label.frame.width + 2 * pad), height:Double(label.frame.height + 2 * pad),
+                                           scale:Double(scale)),
+              let context = CGContext(data:nil, width:pixels.width, height:pixels.height, bitsPerComponent:8, bytesPerRow:0,
                                       space:CGColorSpaceCreateDeviceRGB(), bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
         context.scaleBy(x:scale, y:scale)

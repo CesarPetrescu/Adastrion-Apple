@@ -20,14 +20,21 @@ public enum Formula {
     static let digits = "0123456789".unicodeScalars, letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".unicodeScalars
     /// Rounds half up; the excess absorbs binary artifacts such as 2.345 * 100 = 234.49999999999997.
     static let half = 0.5 + 1e-9
+    /// UTF-8 caps on text a spec builds: one value or one filled-in template, and all named values together.
+    /// Past one, that value or field fails ("—") instead of growing; doubling a string 30 times would need 4 GiB.
+    static let textBytes = 65_536, valueBytes = 262_144
 
     // MARK: Values and text
 
     /// The value of a formula, which may also be wrapped in {{ }}.
     public static func evaluate(_ source: String, _ env: Env) throws -> Value {
+        try eval(compile(source), env)
+    }
+
+    /// A formula's tree, without the {{ }} it may be wrapped in: parse once, evaluate it for many environments.
+    static func compile(_ source: String) throws -> Node {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bare = trimmed.hasPrefix("{{") && trimmed.hasSuffix("}}") ? String(trimmed.dropFirst(2).dropLast(2)) : source
-        return try eval(parse(bare), env)
+        return try parse(trimmed.hasPrefix("{{") && trimmed.hasSuffix("}}") ? String(trimmed.dropFirst(2).dropLast(2)) : source)
     }
 
     /// Replaces each {{formula}} in text with its value; a failing formula shows "—".
@@ -36,6 +43,7 @@ public enum Formula {
         while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
             out += rest[..<open.lowerBound]
             out += (try? display(eval(parse(String(rest[open.upperBound..<close.lowerBound])), env))) ?? "—"
+            guard out.utf8.count <= textBytes else { return "—" }
             rest = rest[close.upperBound...]
         }
         return out + rest
@@ -113,7 +121,7 @@ public enum Formula {
     /// Inputs plus the named values computed from them in dependency order. A failing or circular value, or one
     /// named like an input, is left out (so formulas using it show "—") and listed in `failed`.
     public static func values(_ formulas: [String: Any], _ inputs: Env) -> (env: Env, failed: Set<String>) {
-        var env = inputs, failed = Set<String>(), pending: [String: Node] = [:]
+        var env = inputs, failed = Set<String>(), pending: [String: Node] = [:], bytes = 0
         for (name, source) in formulas {
             if inputs[name] == nil, let source = source as? String, let node = try? parse(source) { pending[name] = node } else { failed.insert(name) }
         }
@@ -123,7 +131,9 @@ public enum Formula {
             for (name, node) in pending where names(node).allSatisfy({ $0 == name || pending[$0] == nil }) {
                 pending[name] = nil
                 progress = true
-                if let v = try? eval(node, env) { env[name] = v } else { failed.insert(name) }
+                guard let v = try? eval(node, env) else { failed.insert(name); continue }
+                if case .text(let text) = v { bytes += text.utf8.count }
+                if bytes <= valueBytes { env[name] = v } else { failed.insert(name) }
             }
         }
         return (env, failed.union(pending.keys))
@@ -169,12 +179,13 @@ public enum Formula {
     public static func curve(_ fn: String, domain: Record, _ env: Env) -> [(x: Double, y: Double)] {
         guard let from = number(domain.fields["from"], env), let to = number(domain.fields["to"], env),
               let step = number(domain.fields["step"], env), step > 0, to > from else { return [] }
+        guard let series = try? compile(fn) else { return [] }
         var out: [(x: Double, y: Double)] = [], scope = env
         for i in 0...500 {
             let x = from + Double(i) * step
             guard x <= to + step * 1e-9 else { break }
             scope["x"] = .number(x)
-            if case .number(let y)? = try? evaluate(fn, scope), y.isFinite { out.append((x, y)) }
+            if case .number(let y)? = try? eval(series, scope), y.isFinite { out.append((x, y)) }
         }
         return out
     }
@@ -354,7 +365,11 @@ public enum Formula {
             let x = try eval(a, env), y = try eval(b, env)
             if op == "==" { return .bool(x == y) }
             if op == "!=" { return .bool(x != y) }
-            if op == "+" && (x.isText || y.isText) { return .text(try display(x) + display(y)) }
+            if op == "+" && (x.isText || y.isText) {
+                let a = try display(x), b = try display(y)
+                guard a.utf8.count + b.utf8.count <= textBytes else { throw Failure(message: "Text is too long") }
+                return .text(a + b)
+            }
             let p = try numeric(x, op), q = try numeric(y, op)
             if let arithmetic = arithmetic[op] { return try finite(arithmetic(p, q)) }
             return .bool(comparisons[op]!(p, q))

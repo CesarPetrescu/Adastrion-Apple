@@ -13,6 +13,10 @@ struct CodeSessionView: View {
     @State private var commands: [Record] = []
     @State private var confirmed = Set<String>()
     @State private var running = false
+    @State private var deviceStop = false
+    /// Commands just retried or dismissed: hidden until a read that began after the action, so a refresh that fails or
+    /// raced it cannot offer the same retry twice (Core would send a second copy).
+    @State private var retired = Set<String>()
     @State private var history: String?
     @State private var failure: String?
     @State private var texts: [String: String] = [:]
@@ -35,9 +39,10 @@ struct CodeSessionView: View {
         let session = live, ex = session.execution
         let details = CodeSessionDetails(chat: session, names: known, client: workspace.controller)
         let device = known.deviceName(ex)
-        let rows = CodeSession.delivery(commands, confirmed: confirmed, connection: details.connection, device: device, folder: details.folder)
-        let canStop = session.text("workItemId").isEmpty && (running || session.text("status") == "running" || rows.contains { $0.waiting }
-            || (workspace.selected == session.id && workspace.timeline.running))
+        let rows = CodeSession.delivery(commands, confirmed: confirmed, connection: details.connection, device: device, folder: details.folder,
+                                        bootWaiting: ex.object("liveBoot").flag("resumeRequired")).filter { !retired.contains($0.id) }
+        let canStop = CodeSession.canStop(session, running: running || (workspace.selected == session.id && workspace.timeline.running),
+                                          stopUnconfirmed: deviceStop, historyUnavailable: history != nil, rows: rows)
         List {
             if let failure { Text(failure).foregroundStyle(.red) }
             if let problem = activity.problem { Text(problem).foregroundStyle(.red) }
@@ -165,6 +170,7 @@ struct CodeSessionView: View {
 
     private func load() async {
         if names == nil, let reply = try? await workspace.api.call("/api/code/names") { names = CodeNames(reply) }
+        let settled = retired
         do {
             let detail = try await workspace.api.call("/api/chats/\(chat.id)", query: ["limit": "40"])
             guard !Task.isCancelled, detail.object("chat").id == chat.id else { return }
@@ -172,6 +178,8 @@ struct CodeSessionView: View {
             commands = detail.records("commands")
             confirmed = Set(detail.records("messages").map { $0.object("message").text("commandId") }.filter { !$0.isEmpty })
             running = detail.object("run").flag("running")
+            deviceStop = detail.object("run").object("device").flag("stopUnconfirmed")
+            retired.subtract(settled)
             history = nil
             failure = nil
         } catch {
@@ -189,9 +197,13 @@ struct CodeSessionView: View {
         }
     }
 
+    /// Done or not, the row goes until the page reads the commands again: a retry whose answer was lost may have been sent.
     private func recover(_ action: DeliveryAction, _ command: Record) {
+        guard !retired.contains(command.id) else { return }
+        retired.insert(command.id)
         activity.run {
-            _ = try await action.change(for: command, in: chat.id).send(using: workspace.api)
+            do { _ = try await action.change(for: command, in: chat.id).send(using: workspace.api) }
+            catch { await load(); throw error }
             await load()
             await workspace.load(chat.id)
         }

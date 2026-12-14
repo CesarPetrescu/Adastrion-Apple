@@ -21,15 +21,18 @@ struct ContinuousPlanView: View {
     @State private var editing: Edit?
     @State private var draft = ""
     @State private var dismissing: Record?
+    @State private var refreshing = false
 
     struct Edit: Equatable { let id: String; let seen: String }
     private var canEdit: Bool { ContinuousPlan.canEdit(run) }
+    /// A write or a read is on its way: tabs, edits and decisions wait for it, so its answer cannot close a newer edit.
+    private var pending: Bool { activity.busy || refreshing }
 
     var body: some View {
         List {
             Picker("Plan",selection:$tab) {
                 ForEach(PlanTab.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("plan-tabs")
+            }.pickerStyle(.segmented).labelsHidden().disabled(pending).accessibilityIdentifier("plan-tabs")
             if let problem = activity.problem { Text(problem).foregroundStyle(.red) }
             switch tab {
             case .milestones: milestones
@@ -39,7 +42,12 @@ struct ContinuousPlanView: View {
         .navigationTitle("Plan")
         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() }.disabled(activity.busy) } }
         .interactiveDismissDisabled(activity.busy)
-        .refreshable { await changed() }
+        .refreshable {
+            guard !pending else { return }
+            refreshing = true
+            await changed()
+            refreshing = false
+        }
         .onChange(of:tab) { editing = nil; activity.problem = nil }
         // an edit follows the run: once the plan can no longer change, the editor closes and says why
         .onChange(of:canEdit) { _, editable in
@@ -77,7 +85,7 @@ struct ContinuousPlanView: View {
                         editing = Edit(id:item.id,seen:item.text("text"))
                         draft = item.text("text")
                         activity.problem = nil
-                    }.labelStyle(.iconOnly).buttonStyle(.borderless).accessibilityIdentifier("plan-edit-" + item.id)
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless).disabled(pending).accessibilityIdentifier("plan-edit-" + item.id)
                 }
             }
             Text(item.text("text")).textSelection(.enabled)
@@ -93,7 +101,7 @@ struct ContinuousPlanView: View {
         let value = draft.trimmingCharacters(in:.whitespacesAndNewlines)
         let stale = item.text("text") != edit.seen
         return VStack(alignment:.leading,spacing:8) {
-            TextField("Milestone",text:$draft,axis:.vertical).lineLimit(2...8).textFieldStyle(.roundedBorder)
+            TextField("Milestone",text:$draft,axis:.vertical).lineLimit(2...8).textFieldStyle(.roundedBorder).disabled(pending)
                 .onChange(of:draft) { _, text in
                     if text.count > ContinuousPlan.maxMilestone { draft = String(text.prefix(ContinuousPlan.maxMilestone)) }
                 }
@@ -103,9 +111,9 @@ struct ContinuousPlanView: View {
             HStack {
                 Button("Save milestone") {
                     send(.editMilestone(id:edit.id,text:draft,seen:edit.seen)) { editing = nil }
-                }.buttonStyle(.borderedProminent).disabled(value.isEmpty || value == edit.seen || stale)
+                }.buttonStyle(.borderedProminent).disabled(pending || value.isEmpty || value == edit.seen || stale)
                     .accessibilityIdentifier("plan-milestone-save")
-                Button("Cancel") { editing = nil; activity.problem = nil }.buttonStyle(.bordered)
+                Button("Cancel") { editing = nil; activity.problem = nil }.buttonStyle(.bordered).disabled(pending)
             }
         }
     }
@@ -161,7 +169,7 @@ struct ContinuousPlanView: View {
                     .buttonStyle(.borderedProminent).accessibilityIdentifier("plan-approve-" + check.id)
                 Button("Dismiss check",role:.destructive) { dismissing = check }
                     .buttonStyle(.bordered).accessibilityIdentifier("plan-dismiss-" + check.id)
-            }
+            }.disabled(pending)
         }
     }
 
@@ -170,6 +178,7 @@ struct ContinuousPlanView: View {
     /// Sends at the revision on screen. The server's run is shown at once, then read again; a 409 reads the run again
     /// and asks the person to review it; any other refusal also re-reads, so a lost control shows as it is now.
     private func send(_ plan: ContinuousPlanChange, done: @escaping () -> Void = {}) {
+        guard !pending else { return }
         activity.run {
             do {
                 let reply = try await plan.change(run:run).send(using:workspace.api)
