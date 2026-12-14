@@ -119,6 +119,7 @@ struct ContinuousRunView: View {
     @State private var detail = Record()
     @State private var activity = ScreenActivity()
     @State private var confirm: String?
+    @State private var planStart: PlanTab?
     private let labels = ["start":"Start","pause":"Pause","resume":"Resume","retry":"Retry","stop":"Stop","delete":"Delete"]
 
     var body: some View {
@@ -142,12 +143,15 @@ struct ContinuousRunView: View {
                     }
                 }
             }
-            let milestones = run.records("requirements")
-            if !milestones.isEmpty {
-                Section("Milestones") {
-                    ForEach(milestones.indices,id:\.self) { i in
-                        LabeledContent(milestones[i].text("text"),value:milestones[i].text("status").capitalized)
-                    }
+            let checks = run.records("checks")
+            Section("Plan") {
+                Button { planStart = .milestones } label: { planRow(ContinuousPlan.milestonesLine(run.records("requirements")),"list.bullet") }
+                    .buttonStyle(.plain).accessibilityIdentifier("continuous-plan")
+                Button { planStart = .checks } label: { planRow(ContinuousPlan.checksLine(checks),"checkmark.seal") }
+                    .buttonStyle(.plain).accessibilityIdentifier("continuous-checks")
+                if ContinuousPlan.canEdit(run) && checks.contains(where:ContinuousPlan.isSuggested) {
+                    Button("Review checks",systemImage:"exclamationmark.bubble") { planStart = .checks }
+                        .accessibilityIdentifier("continuous-review-checks")
                 }
             }
             let steps = detail.records("steps")
@@ -171,6 +175,20 @@ struct ContinuousRunView: View {
                             isPresented:Binding(get:{ confirm != nil },set:{ if !$0 { confirm = nil } }),titleVisibility:.visible) {
             Button(confirm == "delete" ? "Delete run" : "Stop run",role:.destructive) { if let confirm { act(confirm) } }
         }
+        .sheet(item:$planStart) { start in
+            NavigationStack { ContinuousPlanView(workspace:workspace,run:$run,changed:{ await reload() },tab:start) }
+                #if os(macOS)
+                .frame(minWidth:520,minHeight:520)
+                #endif
+        }
+    }
+
+    private func planRow(_ text: String, _ icon: String) -> some View {
+        HStack {
+            Label(text,systemImage:icon)
+            Spacer()
+            Image(systemName:"chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+        }.contentShape(Rectangle())
     }
 
     private func act(_ name: String) {
@@ -197,6 +215,7 @@ struct ContinuousRunView: View {
             if !detail.object("run").id.isEmpty { run = detail.object("run") }
         } catch let error as CoreError where error.status == 403 {
             detail = Record()
+            planStart = nil
             run = Record(["id":run.id])
             activity.problem = "You no longer have access to this run."
             dismiss()
