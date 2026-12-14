@@ -28,7 +28,7 @@ final class TemporarySessionTests: XCTestCase {
         _ = s.receive(frame(["type": "event", "event": ["type": "message_end", "message": ["role": "assistant", "content": [["type": "text", "text": "Hi there"]], "timestamp": 2]]]))
         XCTAssertEqual(s.transcript.posts.map(\.text), ["Hello", "Hi there"])
         let now = Date()
-        _ = s.receive(frame(["type": "state", "running": false, "deadline": Int((now.timeIntervalSince1970 + 9 * 60 + 5) * 1000)]))
+        _ = s.receive(frame(["type": "state", "running": false, "deadline": (now.timeIntervalSince1970 + 9 * 60 + 5) * 1000 + 0.25]))
         XCTAssertEqual(s.line(now: now), "Deletes in 10 min")
         XCTAssertFalse(s.running)
         _ = s.receive(frame(["type": "failure", "message": "Private request refused."]))

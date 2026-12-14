@@ -78,7 +78,8 @@ public struct TemporarySession {
             phase = .ready
         case "state":
             running = frame.flag("running")
-            deadline = frame.number("deadline").map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            // epoch milliseconds, often fractional
+            deadline = (frame.fields["deadline"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
             if !running { stopping = false }
         case "event":
             // the person's own words are on screen already (prompt)
