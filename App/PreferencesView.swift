@@ -33,8 +33,8 @@ struct PreferencesView: View {
             }
             if workspace.storeDrafts != nil {
                 Section("Drafts on this device") {
-                    Toggle("Keep text drafts in Keychain",isOn:Binding(get:{workspace.keepsTextDrafts},set:{workspace.keepDrafts($0)}))
-                    Text("Restore unsent chat text when reopening this session. Nothing sends automatically. Signing out clears it. Group messages and drafts with attachments stay in memory.")
+                    Toggle("Keep drafts on this device",isOn:Binding(get:{workspace.keepsTextDrafts},set:{workspace.keepDrafts($0)}))
+                    Text("Restore unsent chat and group messages, with their attachments, when reopening this session. Text stays in Keychain, files in this app's storage. Nothing sends automatically. Signing out clears them.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

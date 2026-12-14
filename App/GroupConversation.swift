@@ -31,6 +31,18 @@ struct GroupConversation: View {
     @State private var settings = false
     @State private var thread: String?
 
+    // ux lane hook: a kept draft (Workspace.groupDrafts, saved with the chat drafts) comes back with its request key
+    init(workspace: Workspace, project: String, id: String) {
+        self.workspace = workspace
+        self.project = project
+        self.id = id
+        let kept = workspace.groupDrafts[id]
+        _text = State(initialValue:kept?.text ?? "")
+        _key = State(initialValue:kept.flatMap { UUID(uuidString:$0.key) } ?? UUID())
+        _reply = State(initialValue:kept?.replyTo)
+        _staged = State(initialValue:kept?.file)
+    }
+
     private var root: String { "/api/rooms/" + id }
     private var can: Record { room.object("can") }
     private var account: String { workspace.account.id }
@@ -47,6 +59,8 @@ struct GroupConversation: View {
             else if !room.id.isEmpty { Text("Read-only group").foregroundStyle(.secondary).padding() }
         }
         .navigationTitle(room.text("title","Group chat"))
+        // every composer change makes a new key
+        .onChange(of:key) { workspace.groupDrafts[id] = GroupDraft(text:text,key:key.uuidString,reply:reply,staged:staged) }
         .toolbar { options }
         .task(id:active) {
             guard active else { return }

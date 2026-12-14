@@ -50,25 +50,30 @@ final class Workspace {
     var loading = true
     var status = ""
     var timeline = Transcript()
-    var drafts: [String: PromptDraft] = [:] {
-        didSet {
-            guard keepsTextDrafts else { return }
-            draftDirty = true
-            draftSave?.cancel()
-            draftSave = Task { [weak self] in
-                do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
-                self?.flushDrafts()
-            }
-        }
-    }
+    var drafts: [String: PromptDraft] = [:] { didSet { scheduleDraftSave() } }
+    /// Project group composers' unsent messages, by group id (GroupConversation keeps its own copy while open).
+    var groupDrafts: [String: GroupDraft] = [:] { didSet { scheduleDraftSave() } }
     private var draftDirty = false
     private var draftSave: Task<Void,Never>?
     private(set) var keepsTextDrafts = false
+    /// The snapshot (text, keys, file names) goes to Keychain; the files it names to `draftFiles`.
     var storeDrafts: ((DraftSnapshot?) -> Bool)?
+    var draftFiles: DraftFolder?
+
+    private func scheduleDraftSave() {
+        guard keepsTextDrafts else { return }
+        draftDirty = true
+        draftSave?.cancel()
+        draftSave = Task { [weak self] in
+            do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
+            self?.flushDrafts()
+        }
+    }
 
     func restoreDrafts(_ snapshot: DraftSnapshot) {
-        guard let saved = snapshot.restore(origin:api.origin,user:account.id,client:controller.id) else { return }
+        guard let saved = snapshot.restore(origin:api.origin,user:account.id,client:controller.id,files:draftFiles) else { return }
         drafts = saved
+        groupDrafts = snapshot.restoreGroups(origin:api.origin,user:account.id,client:controller.id)
         keepsTextDrafts = true
     }
 
@@ -76,20 +81,29 @@ final class Workspace {
         draftSave?.cancel()
         keepsTextDrafts = enabled
         draftDirty = enabled
-        if enabled { flushDrafts() }
-        else if storeDrafts?(nil) == false { error = "Keychain could not remove the saved drafts." }
+        if enabled { flushDrafts(); return }
+        draftFiles?.prune(keeping:[:])
+        if storeDrafts?(nil) == false { error = "Keychain could not remove the saved drafts." }
     }
 
+    /// Files first, then the snapshot naming them, then the files no draft holds any more: a snapshot never names
+    /// a file that was not written.
     func flushDrafts() {
         draftSave?.cancel()
         guard draftDirty, keepsTextDrafts, let storeDrafts else { return }
         draftDirty = false
-        let snapshot = DraftSnapshot(origin:api.origin,user:account.id,client:controller.id,drafts:drafts)
-        if !storeDrafts(snapshot) {
-            keepsTextDrafts = false
-            _ = storeDrafts(nil)
-            error = "Keychain could not save these drafts. They will stay in memory until you leave the app."
+        let snapshot = DraftSnapshot(origin:api.origin,user:account.id,client:controller.id,drafts:drafts,groups:groupDrafts)
+        // ponytail: written on the main actor, once per new file (8 photos, 22 MB at most per draft)
+        var saved = true
+        do { try draftFiles?.write(drafts) } catch { saved = false }
+        if saved && storeDrafts(snapshot) {
+            draftFiles?.prune(keeping:drafts)
+            return
         }
+        keepsTextDrafts = false
+        _ = storeDrafts(nil)
+        draftFiles?.prune(keeping:[:])
+        error = "These drafts could not be saved on this device. They will stay in memory until you leave the app."
     }
     var sending = Set<String>()
     var busy = false
@@ -138,6 +152,7 @@ final class Workspace {
         draftSave?.cancel()
         keepsTextDrafts = false
         storeDrafts = nil
+        draftFiles = nil
     }
 
     /// Ends this sign-in at once: no retry, pending send or loaded chat outlives it.
@@ -152,6 +167,7 @@ final class Workspace {
         outbox = Outbox()
         connected = false
         drafts.removeAll()
+        groupDrafts.removeAll()
         chats.removeAll()
         timeline = Transcript()
     }
@@ -522,7 +538,6 @@ final class Workspace {
                 throw CoreError("Select a model that supports photos before sending.")
             }
             for i in draft.files.indices where !draft.files[i].image && draft.files[i].uploadedName == nil {
-                guard !chat.isCode else { throw CoreError("A Code session takes photos only.") }
                 guard signedIn() else { return }
                 draft.files[i].uploadedName = try await api.upload(draft.files[i], to: id)
                 if drafts[id]?.key == key { drafts[id]?.files[i].uploadedName = draft.files[i].uploadedName }

@@ -66,11 +66,11 @@ private final class Core: URLProtocol, @unchecked Sendable {
 final class WorkspaceStoreTests: XCTestCase {
     nonisolated override func setUp() { Core.reset() }
 
-    private func workspace() throws -> Workspace {
+    private func workspace(client: String = "phone") throws -> Workspace {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Core.self]
         return Workspace(api: CoreAPI(origin: try Origin("https://core.invalid"), configuration: config),
-                         account: Record(["id": "me"]), controller: Controller(kind: "ios", id: "phone"))
+                         account: Record(["id": "me"]), controller: Controller(kind: "ios", id: client))
     }
     private func type(_ text: String, _ chat: Record, in w: Workspace) {
         w.typeMessage(text, in: chat, editor: w.composerEpoch[chat.id, default: 0])
@@ -78,6 +78,69 @@ final class WorkspaceStoreTests: XCTestCase {
     private func eventually(_ seconds: Double = 5, _ done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
         while !done() && Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// A draft's files, and a file held beside a message whose reply was lost, come back after a relaunch: the held one
+    /// still held under the same key. The resend repeats the same body; a confirmed send and clearing remove the files.
+    /// A group composer's text, key and staged file come back too.
+    func testAttachmentAndGroupDraftsSurviveARelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { DraftFolder.clear(root: root) }
+        let client = UUID().uuidString, id = UUID().uuidString, group = UUID().uuidString
+        let chat = Record(["id": id])
+        var keychain: DraftSnapshot?
+        func open() throws -> Workspace {
+            let w = try workspace(client: client)
+            w.storeDrafts = { keychain = $0; return true }
+            w.draftFiles = DraftFolder(root: root, client: client)
+            w.chats = [chat]
+            w.connected = true
+            return w
+        }
+        func stored() -> [String] {
+            (FileManager.default.enumerator(atPath: root.path)?.allObjects as? [String] ?? []).filter { $0.split(separator: "/").count == 3 }
+        }
+        Core.answer("POST /api/chats/\(id)/uploads", 200, #"{"files":[{"name":"0a1b2c3d-notes.txt"}]}"#)
+        Core.lose = 1
+        let first = try open()
+        first.keepDrafts(true)
+        type("Look", chat, in: first)
+        try first.attach(DraftFile(name: "Photo.jpg", data: Data([1, 2, 3]), image: true), to: chat)
+        try first.attach(DraftFile(name: "notes.txt", data: Data("hello".utf8), image: false), to: chat)
+        await first.send(chat)
+        let key = try XCTUnwrap(first.drafts[id]?.key)
+        try first.attach(DraftFile(name: "Later.jpg", data: Data([9]), image: true), to: chat)
+        first.groupDrafts[group] = GroupDraft(text: "To the group", key: key, reply: nil,
+                                              staged: Record(["id": UUID().uuidString, "name": "plan.txt", "state": "staged"]))
+        first.flushDrafts()
+        first.retire()
+        XCTAssertEqual(stored().count, 3)
+
+        let second = try open()
+        second.restoreDrafts(try XCTUnwrap(keychain))
+        let draft = try XCTUnwrap(second.drafts[id])
+        XCTAssertEqual([draft.key, draft.unresolved, draft.text], [key, key, "Look"])
+        XCTAssertEqual(draft.files.map(\.data), [Data([1, 2, 3]), Data("hello".utf8)])
+        XCTAssertEqual(draft.files.map(\.uploadedName), [nil, "0a1b2c3d-notes.txt"])
+        XCTAssertEqual(draft.heldFiles.map(\.name), ["Later.jpg"])
+        XCTAssertTrue(draft.holds(pending: false))
+        XCTAssertEqual(second.groupDrafts[group]?.text, "To the group")
+        XCTAssertEqual(second.groupDrafts[group]?.file?.text("name"), "plan.txt")
+        await second.send(chat)
+        let posts = Core.prompts.filter { $0.chat == id }.map(\.body)
+        XCTAssertEqual(posts.count, 2)
+        XCTAssertEqual(posts[1]["clientId"] as? String, key)
+        XCTAssertEqual(posts[1]["attachments"] as? [String], posts[0]["attachments"] as? [String])
+        XCTAssertEqual((posts[1]["images"] as? [[String: Any]])?.count, 1)
+        // confirmed: the held photo is the next draft, and only its file stays
+        second.flushDrafts()
+        XCTAssertEqual(second.drafts[id]?.files.map(\.name), ["Later.jpg"])
+        XCTAssertEqual(stored().count, 1)
+        second.edit(chat) { $0 = PromptDraft() }
+        second.groupDrafts[group] = GroupDraft(text: "", key: UUID().uuidString, reply: nil, staged: nil)
+        second.flushDrafts()
+        XCTAssertEqual(stored(), [])
+        XCTAssertEqual(try XCTUnwrap(keychain).restoreGroups(origin: second.api.origin, user: "me", client: client).count, 0)
     }
 
     /// N3: sign-out ends a timed retry at once, and a send from an ended session posts nothing.
