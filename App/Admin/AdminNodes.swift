@@ -79,7 +79,7 @@ struct AdminSandboxes: View {
             if let node = acting?.node { PowerOffSheet(node: node) { run(node, .confirmPowerOff, confirmed: true) } }
         }
         .sheet(item: Binding(get: { moving.map(MovingChat.init) }, set: { moving = $0?.chat })) { item in
-            MoveSheet(workspace: workspace, chat: item.chat, targets: NodeAction.targets(nodes, for: item.chat, serverCap: serverCap), serverCap: serverCap) { words in
+            MoveSheet(workspace: workspace, chat: item.chat, sandboxes: page.data.records("sandboxes"), targets: NodeAction.targets(nodes, for: item.chat, serverCap: serverCap), serverCap: serverCap) { words in
                 await reload(keeping: true)
                 page.activity.done = words
             }
@@ -183,6 +183,7 @@ private struct PowerOffSheet: View {
 private struct MoveSheet: View {
     let workspace: Workspace
     let chat: Record
+    let sandboxes: [Record]
     let targets: [Record]
     let serverCap: Int
     let finished: (String) async -> Void
@@ -199,7 +200,14 @@ private struct MoveSheet: View {
                 LabeledContent(chat.text("chatTitle", "Untitled agent chat"), value: "From " + NodeAction.name(Record(["id": chat.text("node", "local")])))
                 if !group.isEmpty {
                     Section {
-                        ForEach(group, id: \.chatKey) { Text($0.text("chatTitle", $0.text("chatId"))) }
+                        ForEach(group, id: \.chatKey) { member in
+                            let row = sandboxes.first { $0.text("chatId") == member.text("chatId") } ?? Record()
+                            HStack {
+                                RowTitle(title: member.text("chatTitle", "Untitled agent chat"), detail: row.text("userEmail", "Owner unavailable"))
+                                Spacer()
+                                StatePill(text: row.text("state", "stopped").capitalized, tint: row.text("state") == "running" ? .green : .secondary)
+                            }
+                        }
                     } header: { Text("These chats share its workspace") } footer: { Text("They move together. Review all of them before moving.") }
                 }
                 Section("Destination") {
@@ -209,7 +217,7 @@ private struct MoveSheet: View {
                         ForEach(targets, id: \.nodeKey) { n in Text("\(NodeAction.name(n)) · \(NodeAction.free(n, serverCap: serverCap)) free").tag(n.text("id")) }
                     }
                 }
-                if chat.text("state") == "running" {
+                if running {
                     Toggle("Continue running chats on arrival", isOn: $force)
                 } else {
                     Text("The next start uses this node if it has room.").font(.caption).foregroundStyle(.secondary)
@@ -227,12 +235,14 @@ private struct MoveSheet: View {
         }
     }
 
+    private var running: Bool { NodeAction.running(chat, group: group, sandboxes: sandboxes) }
+
     private func move() {
         Task {
             await activity.run {
-                let change = try NodeAction.move(chat.text("chatId"), to: target, force: chat.text("state") == "running" && force,
-                                                 group: group.map { $0.text("chatId") })
-                switch try await workspace.admin({ try await workspace.api.moveSandbox(change) }) {
+                let change = try NodeAction.move(chat.text("chatId"), to: target, force: running && force, group: group.map { $0.text("chatId") })
+                let titles = Dictionary((group + [chat]).map { ($0.text("chatId"), $0.text("chatTitle")) }) { first, _ in first }
+                switch try await workspace.admin({ try await workspace.api.moveSandbox(change, titles: titles) }) {
                 case .group(let chats): group = chats; throw CoreError("Other chats share this workspace. Review them, then move all of them.")
                 case .done(let words):
                     await finished(words)

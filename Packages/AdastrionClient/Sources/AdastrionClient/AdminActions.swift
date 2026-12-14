@@ -98,4 +98,12 @@ public enum AdminAction {
     public static let accountDailyMax = 2_000_000_000
 
     public static let reachLevels = [("off","Off"),("pilot","Pilot"),("chats","Chats"),("chats_and_code","Chats and Code")]
+
+    /// Whether a refused admin call means the role is gone: the account read after it (`now`, nil when it failed) says so,
+    /// or, unread, Core refused with its admins-only answer. Another 403, such as a Ledger key that cannot dispatch
+    /// research, is that write's error, and the admin screen stays open.
+    public static func roleLost(_ error: Error, now: Record?) -> Bool {
+        guard let error = error as? CoreError, error.status == 403 else { return false }
+        return now.map { !$0.flag("isAdmin") } ?? (error.code == "forbidden")
+    }
 }

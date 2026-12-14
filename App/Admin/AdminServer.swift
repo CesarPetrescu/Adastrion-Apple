@@ -183,7 +183,12 @@ struct AdminLedger: View {
                 Button("Test saved connection") {
                     Task {
                         await page.activity.run {
-                            let reply = try await workspace.admin { try await AdminAction.ledgerTest.change().send(using: workspace.api) }
+                            let reply: Record
+                            do { reply = try await workspace.admin { try await AdminAction.ledgerTest.change().send(using: workspace.api) } }
+                            catch let error as CoreError where error.status == 403 && error.code != "forbidden" {
+                                // the key's own refusal (no research dispatch, or Ledger's 403): the role is untouched
+                                throw CoreError("Saved Ledger key · " + error.message, status: 403, code: error.code)
+                            }
                             page.activity.done = "Connected as " + reply.text("key", "the saved key")
                         }
                         await page.load(workspace, "/api/admin/research", keeping: true)

@@ -17,10 +17,12 @@ extension Workspace {
         account = user
     }
 
-    /// An admin call. Its 403 means the role is gone, whatever the cached account says, so every admin screen closes.
+    /// An admin call. A 403 that means the role is gone (the account read after it says so) closes every admin screen,
+    /// whatever the cached account says; any other 403 is that call's error and is shown where it happened.
     func admin<T>(_ call: () async throws -> T) async throws -> T {
         do { return try await call() } catch let error as CoreError where error.status == 403 {
-            account = account.merging(["isAdmin": false])
+            let now = (try? await api.call("/api/auth/me").object("user")).flatMap { $0.id == account.id ? $0 : nil }
+            if AdminAction.roleLost(error, now: now) { account = account.merging(["isAdmin": false]) }
             throw error
         }
     }

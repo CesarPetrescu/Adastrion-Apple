@@ -31,25 +31,19 @@ public enum AccessAction {
             guard [1,7,30].contains(days) else { throw CoreError("Choose 1, 7 or 30 days.") }
             return Change("/api/access/files","PUT",["retentionDays":days,"expectedRevision":revision])
         case let .rule(line,option,confirmed):
-            var body = try Self.body(line, option: option, confirmed: confirmed)
-            body["scope"] = ["level":"account"]
+            var body = try Self.body(line, option: option, confirmed: confirmed, scope: ["level":"account"], coworker: nil)
             return Change("/api/access/rule","PUT",body)
         case let .place(line,scope,coworker,option,confirmed):
             guard Self.valid(scope), coworker.map(Self.valid) ?? true, line.fields["applies"] as? Bool != false else { throw CoreError("This rule is not available here.") }
-            var body = try Self.body(line, option: option, confirmed: confirmed)
-            body["scope"] = scope
-            if let coworker { body["coworker"] = coworker }
+            var body = try Self.body(line, option: option, confirmed: confirmed, scope: scope, coworker: coworker)
             // a rule the page showed is changed by its id; one removed meanwhile is made again at its old revision
             let revision = line.number("revision") ?? 0
             if revision == 0 || !line.text("ruleId").isEmpty { body["ruleId"] = revision > 0 ? line.text("ruleId") : NSNull() }
             return Change("/api/access/rule","PUT",body)
         case let .exception(rule,option,confirmed):
             guard UUID(uuidString:rule.id) != nil, let scope = Self.scope(of: rule) else { throw CoreError("Reload Access.") }
-            var body = try Self.body(rule, option: option, confirmed: confirmed)
-            body["scope"] = scope
+            var body = try Self.body(rule, option: option, confirmed: confirmed, scope: scope, coworker: Self.coworker(of: rule))
             body["ruleId"] = rule.id
-            let who = rule.object("coworker").fields.filter { ["profileId","projectAgentOf"].contains($0.key) }
-            if !who.isEmpty { body["coworker"] = who }
             return Change("/api/access/rule","PUT",body)
         case .reset(let rules):
             guard !rules.isEmpty, rules.count <= 500 else { throw CoreError("Choose the rules to reset.") }
@@ -128,26 +122,51 @@ public enum AccessAction {
         }
     }
 
-    /// The rule fields every write shares: the permission, the policy the option means, the revision, and the confirmation.
-    private static func body(_ line: Record, option: String, confirmed: Bool) throws -> [String:Any] {
+    /// The rule fields every write shares: where and for whom, the permission, the policy the option means, the revision,
+    /// the confirmation, and whether the Allow is a standing permission.
+    private static func body(_ line: Record, option: String, confirmed: Bool, scope: [String:String], coworker: [String:String]?) throws -> [String:Any] {
         let permission = line.text("permission")
         guard options(permission).contains(where: { $0.value == option }) || option == "inherit",
               let revision = line.number("revision") else { throw CoreError("Reload Access.") }
-        var body: [String:Any] = ["permission":permission,"expectedRevision":revision]
+        var body: [String:Any] = ["permission":permission,"expectedRevision":revision,"scope":scope]
+        if let coworker { body["coworker"] = coworker }
         switch option {
         case "allowHour": body["policy"] = "allow"; body["until"] = "hour"; body["timeZone"] = TimeZone.current.identifier
         case "allowToday": body["policy"] = "allow"; body["until"] = "today"; body["timeZone"] = TimeZone.current.identifier
         case "allowAlways", "allow": body["policy"] = "allow"; body["until"] = "forever"
         default: body["policy"] = option
         }
-        if needsConfirmation(line, option: option) {
+        if needsConfirmation(line, option: option, scope: scope, coworker: coworker) {
             guard confirmed else { throw CoreError("Confirm this first.") }
-            body["confirmed"] = [need(line)]
+            body["confirmed"] = [need(line, scope["level"] ?? "account")]
+            if standing(line, scope: scope, coworker: coworker) { body["standing"] = true }
         }
         return body
     }
 
-    private static func need(_ line: Record) -> String { line.text("confirm", confirmation[line.text("permission")] ?? "") }
+    /// The confirmation an Allow at `level` needs: work on your computers asks only for every place, a coworker or one computer.
+    private static func need(_ line: Record, _ level: String) -> String {
+        let permission = line.text("permission")
+        return line.text("confirm", permission == "code_work" && !["account","coworker","device"].contains(level) ? "" : confirmation[permission] ?? "")
+    }
+
+    /// Whom a listed rule is for, as a write names it (nil: every coworker).
+    public static func coworker(of rule: Record) -> [String:String]? {
+        let who = rule.object("coworker").fields.compactMapValues { $0 as? String }.filter { ["profileId","projectAgentOf"].contains($0.key) }
+        return who.isEmpty ? nil : who
+    }
+
+    /// One coworker's own "computer work it starts on its own" at one computer: an Allow there is a standing permission,
+    /// written as one and confirmed every time (an Allow without it ends the standing permission that was there).
+    public static func standing(_ line: Record, scope: [String:String]?, coworker: [String:String]?) -> Bool {
+        line.text("permission") == "unprompted_code" && scope?["level"] == "device" && !(coworker?["profileId"] ?? "").isEmpty
+    }
+
+    /// Whether a listed rule can be changed on the page of `coworker` (nil: a page for every coworker). A rule for every
+    /// coworker is only shown there: changing it would change it for all of them.
+    public static func editable(_ rule: Record, onPageOf coworker: String?) -> Bool {
+        coworker == nil || Self.coworker(of: rule)?["profileId"] == coworker
+    }
     private static let scopeKeys = ["project":"projectId","room":"roomId","chat":"chatId","session":"chatId","device":"deviceId","task":"taskId","item":"itemId"]
 
     private static func valid(_ ids: [String:String]) -> Bool {
@@ -155,7 +174,7 @@ public enum AccessAction {
     }
 
     /// Where a listed rule is, as a write names it.
-    static func scope(of rule: Record) -> [String:String]? {
+    public static func scope(of rule: Record) -> [String:String]? {
         let level = rule.text("level")
         if ["account","coworker"].contains(level) { return ["level":level] }
         guard let key = scopeKeys[level], UUID(uuidString:rule.text("scopeId")) != nil else { return nil }
@@ -163,9 +182,11 @@ public enum AccessAction {
     }
 
     /// Whether choosing `option` needs the person's confirmation: an Allow that needs one, unless the line already allows
-    /// (Core asks again only when the Allow is new, so a timed Allow made permanent goes straight through).
-    public static func needsConfirmation(_ line: Record, option: String) -> Bool {
-        option.hasPrefix("allow") && !need(line).isEmpty && line.text("setting", line.text("policy")) != "allow"
+    /// (Core asks again only when the Allow is new, so a timed Allow made permanent goes straight through); a standing
+    /// permission always does.
+    public static func needsConfirmation(_ line: Record, option: String, scope: [String:String]? = nil, coworker: [String:String]? = nil) -> Bool {
+        option.hasPrefix("allow") && !need(line, scope?["level"] ?? "account").isEmpty
+            && (line.text("setting", line.text("policy")) != "allow" || standing(line, scope: scope, coworker: coworker))
     }
 
     /// Turning fully autonomous on is confirmed; so is a coworker going back to your setting while that is on.

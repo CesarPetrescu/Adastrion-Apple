@@ -96,15 +96,26 @@ public enum NodeAction: String, CaseIterable {
 
     public enum Moved { case done(String), group([Record]) }
 
+    /// Whether a move has a running sandbox to pause or stop: the chat's own, or one of the chats sharing its workspace
+    /// (`group`, as the server listed them; `sandboxes`, the page's rows). A stopped chat moving with a running one needs
+    /// the same choice, or Core refuses the run that has not finished.
+    public static func running(_ chat: Record, group: [Record], sandboxes: [Record]) -> Bool {
+        let ids = Set(group.map { $0.text("chatId") }).union([chat.text("chatId")])
+        return chat.text("state") == "running" || sandboxes.contains { ids.contains($0.text("chatId")) && $0.text("state") == "running" }
+    }
+
     /// The server's answer to a move: done, or the chats sharing the workspace, which are never added without a second review.
-    public static func moved(status: Int, reply: Record, sent: [String]) throws -> Moved {
+    /// A refusal that names one of the chats says which (`titles`: chat id to title).
+    public static func moved(status: Int, reply: Record, sent: [String], titles: [String: String] = [:]) throws -> Moved {
         let ids = Set(reply.records("chats").map { $0.text("chatId") })
         if status == 409 && reply.text("error") == "workspace_busy" && !ids.isDisjoint(with: sent) {
             guard ids == Set(sent) else { return .group(reply.records("chats")) }
             throw CoreError("Another chat shares this workspace and cannot be listed. The group cannot be moved here.")
         }
         guard (200..<300).contains(status) else {
-            throw CoreError(reply.text("message", "Move failed."), status: status, code: reply.text("error"))
+            let message = reply.text("message", "Move failed."), chat = reply.text("chatId")
+            throw CoreError(sent.contains(chat) ? "\(titles[chat].flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled agent chat") · \(message)" : message,
+                            status: status, code: reply.text("error"))
         }
         guard ids == Set(sent) else { throw CoreError("Check the latest placement to confirm the move.") }
         let now = reply.records("chats").filter { $0.text("outcome") == "continuing" }.count
@@ -114,13 +125,13 @@ public enum NodeAction: String, CaseIterable {
 
 public extension CoreAPI {
     /// A move keeps the conflict's answer: it names the chats that would have to move together.
-    func moveSandbox(_ change: Change) async throws -> NodeAction.Moved {
+    func moveSandbox(_ change: Change, titles: [String: String] = [:]) async throws -> NodeAction.Moved {
         var req = try request(change.path)
         req.httpMethod = "POST"
         req.httpBody = try JSONSerialization.data(withJSONObject: change.body ?? [:])
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw CoreError("No HTTP response.") }
-        return try NodeAction.moved(status: http.statusCode, reply: (try? Record(data: data)) ?? Record(), sent: change.body?["chats"] as? [String] ?? [])
+        return try NodeAction.moved(status: http.statusCode, reply: (try? Record(data: data)) ?? Record(), sent: change.body?["chats"] as? [String] ?? [], titles: titles)
     }
 }
