@@ -68,6 +68,8 @@ public struct SshDraft: Equatable {
 public enum ApiKeyAction {
     case create(name: String, dailyTokenCap: Int?, models: [String]?, expiryDays: Int?)
     case rename(String), rotate, revoke
+    /// The key's own daily token limit, within the account's.
+    case limit(Int)
 
     public func change(for key: Record = Record()) throws -> Change {
         if case let .create(name,cap,models,expiry) = self {
@@ -86,11 +88,16 @@ public enum ApiKeyAction {
             let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !name.isEmpty, name.count <= 80 else { throw CoreError("Name the key (up to 80 characters).") }
             return Change(root,"PATCH",["expectedRevision":revision,"name":name])
+        case .limit(let cap):
+            guard (1...Self.keyDailyMax).contains(cap) else { throw CoreError("Enter 1 to \(Self.keyDailyMax.formatted()) tokens a day.") }
+            return Change(root,"PATCH",["expectedRevision":revision,"dailyTokenCap":cap])
         case .rotate: return Change(root + "/rotate","POST",["expectedRevision":revision])
         case .revoke: return Change(root,"DELETE")
         case .create: throw CoreError("Invalid key action.")
         }
     }
+
+    public static let keyDailyMax = 1_000_000_000
 
     /// A create or rotate that failed without the server refusing it (no answer, a server error, an answer that cannot be
     /// read) may have gone through, and its secret is then lost: the owner checks the keys and replaces that one.

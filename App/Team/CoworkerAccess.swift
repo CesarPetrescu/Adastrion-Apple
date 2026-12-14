@@ -2,7 +2,7 @@
 import SwiftUI
 import AdastrionClient
 
-/// "What <coworker> may do": its own rules, each a choice on its row. Autonomy, limits, logins and exceptions stay on the web.
+/// "What <coworker> may do": its own rules, each a choice on its row; autonomy, limits, logins and exceptions one row away.
 struct CoworkerAccess: View {
     let workspace: Workspace
     let id: String
@@ -30,7 +30,7 @@ struct CoworkerAccess: View {
                     Text(name).font(.headline)
                     if !access.object("coworker").text("projectName").isEmpty { Text(access.object("coworker").text("projectName")).font(.caption) }
                     if access.object("autonomy").object("effective").flag("on") {
-                        Text("\(name) is fully autonomous: these rows don’t ask while it lasts. Turn it off in Access on the web.").font(.callout)
+                        Text("\(name) is fully autonomous: these rows don’t ask while it lasts.").font(.callout)
                     }
                 }
                 Section {
@@ -39,6 +39,7 @@ struct CoworkerAccess: View {
                         Text("Only Atlas can post in your chats and work on your computers for now.").font(.caption)
                     }
                 } header: { Text("What \(name) may do") } footer: { Text("What \(name) may do without asking you.") }
+                NavigationLink("Autonomy, limits and logins") { AccessCoworkerMore(workspace:workspace,id:id) }
             }
         }
         .navigationTitle("Access")

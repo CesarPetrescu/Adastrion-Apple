@@ -15,6 +15,7 @@ struct ProfileSettings: View {
     var body: some View {
         Form {
             ActivityRows(activity: activity)
+            ProfilePhotoSection(workspace: workspace, activity: activity)
             Section("Account") {
                 TextField("Name", text: $name)
                 LabeledContent("Email", value: workspace.account.text("email"))

@@ -19,70 +19,6 @@ final class AdminPage {
     }
 }
 
-struct AdminSandboxes: View {
-    let workspace: Workspace
-    @State private var page = AdminPage()
-    @State private var limits = Record()
-    @State private var nodes: [Record] = []
-    @State private var limit = 6
-    @State private var stopping: Record?
-
-    var body: some View {
-        Form {
-            ActivityRows(activity: page.activity)
-            Section {
-                Stepper("Agent sandboxes at once · \(limit)", value: $limit, in: 1...50)
-                Button("Save limit") { Task { await page.send(workspace, .sandboxLimit(limit), then: "/api/admin/sandboxes"); await loadLimits() } }
-                    .disabled(limit == limits.number("agentSandboxes"))
-            } header: { Text("Limit") } footer: {
-                Text("For everyone on this server; more wait their turn. \(limits.number("runningSandboxes") ?? 0) running now · default \(limits.number("defaultAgentSandboxes") ?? 0).")
-            }
-            Section("Sandboxes") {
-                if page.data.records("sandboxes").isEmpty { Text("No sandboxes running.").foregroundStyle(.secondary) }
-                ForEach(page.data.records("sandboxes"), id: \.chatKey) { s in
-                    VStack(alignment: .leading) {
-                        Text(s.text("chatTitle", "Untitled agent chat"))
-                        Text("\(s.text("state").capitalized) · \(s.text("userEmail")) · \(s.text("node", "local")) · active \(Words.date(s.text("lastActiveAt")))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .swipeActions { Button("Stop", role: .destructive) { stopping = s } }
-                    .contextMenu { Button("Stop sandbox", role: .destructive) { stopping = s } }
-                }
-            }
-            if nodes.count > 1 {
-                Section {
-                    ForEach(nodes, id: \.nodeKey) { n in
-                        LabeledContent(n.text("id") == "local" ? "Core" : n.text("id"),
-                                       value: "\(n.text("state").capitalized) · \(n.number("running") ?? 0) running · cap \(n.number("cap").map(String.init) ?? "server")")
-                    }
-                } header: { Text("Nodes") } footer: { Text("Draining, activating and moving chats between nodes open on the web.") }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("Sandboxes and nodes")
-        .task { await reload() }
-        .refreshable { await reload() }
-        .confirmationDialog("Stop this sandbox?", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
-            Button("Stop", role: .destructive) {
-                if let s = stopping { Task { await page.send(workspace, .stopSandbox(s.text("chatId")), then: "/api/admin/sandboxes", "Stopped") } }
-            }
-        } message: { Text("Its workspace is kept; it starts again when the chat runs.") }
-    }
-
-    private func reload() async {
-        await page.load(workspace, "/api/admin/sandboxes")
-        await loadLimits()
-        nodes = (try? await workspace.api.call("/api/admin/sandbox-nodes").records("nodes")) ?? []
-    }
-
-    private func loadLimits() async {
-        if let value = try? await workspace.api.call("/api/admin/server-limits") {
-            limits = value
-            limit = value.number("agentSandboxes") ?? limit
-        }
-    }
-}
-
 struct AdminErrors: View {
     let workspace: Workspace
     @State private var page = AdminPage()
@@ -223,34 +159,86 @@ struct AdminRollouts: View {
 struct AdminLedger: View {
     let workspace: Workspace
     @State private var page = AdminPage()
+    @State private var url = ""
+    @State private var key = ""
+    @State private var slug = ""
+    @State private var person = ""
+    @State private var people: [Record] = []
+    @State private var removing: Record?
+
     var body: some View {
         Form {
             ActivityRows(activity: page.activity)
             let s = page.data.object("settings")
             if !s.text("message").isEmpty { Text(s.text("message")).foregroundStyle(.red) }
             Section {
-                LabeledContent("Ledger", value: s.text("url", "Not set"))
-                LabeledContent("Key", value: s.flag("hasKey") ? s.text("keyName", "Saved") : "None")
                 Toggle("Let people without their own Ledger use the server's", isOn: Binding(get: { s.flag("enabled") }, set: { on in
                     Task { await page.send(workspace, .ledger(enabled: on), then: "/api/admin/research") }
                 }))
-                Button("Test connection") {
+                HStack {
+                    RowTitle(title: "Saved key", detail: s.text("keyName").isEmpty ? "" : "Last tested: " + s.text("keyName"))
+                    Spacer()
+                    StatePill(text: s.flag("hasKey") ? "Saved" : "None", tint: s.flag("hasKey") ? .green : .orange)
+                }
+                Button("Test saved connection") {
                     Task {
                         await page.activity.run {
                             let reply = try await workspace.admin { try await AdminAction.ledgerTest.change().send(using: workspace.api) }
                             page.activity.done = "Connected as " + reply.text("key", "the saved key")
                         }
+                        await page.load(workspace, "/api/admin/research", keeping: true)
                     }
                 }
-            } footer: { Text("An optional fallback. Each person connects their own Ledger in Settings → Research. The address, key and hours are edited on the web.") }
-            Section("Ledger projects") {
-                if page.data.records("routes").isEmpty { Text("No routes.").foregroundStyle(.secondary) }
-                ForEach(page.data.records("routes"), id: \.routeKey) { r in LabeledContent(r.text("slug"), value: r.text("name", r.text("email"))) }
+                .disabled(!s.flag("hasKey"))
+            } footer: { Text("An optional fallback. Each person connects their own Ledger in Settings → Research.") }
+            if page.data.fields["settings"] != nil {
+                Section {
+                    TextField("https://ledger.example.com", text: $url).autocorrectionDisabled()
+                    SecureField(s.flag("hasKey") ? "Replace API key (empty keeps the saved one)" : "API key", text: $key)
+                    ResearchOptions(workspace: workspace, connection: s, title: "Save") { options in
+                        Task {
+                            await page.send(workspace, .ledgerSave(url: url, key: key, options: options), then: "/api/admin/research")
+                            if page.activity.problem == nil { key = "" }
+                        }
+                    }
+                } header: { Text("Connection and hours") } footer: { Text("Create a key in Ledger → Agents → API keys. Saved keys are never shown or sent to an agent.") }
+            }
+            Section {
+                ForEach(page.data.records("routes"), id: \.routeKey) { r in
+                    LabeledContent(r.text("slug"), value: "Runs for " + r.text("name", r.text("email")))
+                        .swipeActions { Button("Remove", role: .destructive) { removing = r } }
+                        .contextMenu { Button("Remove route", role: .destructive) { removing = r } }
+                }
+                TextField("Ledger project slug", text: $slug).autocorrectionDisabled()
+                Picker("Runs for", selection: $person) {
+                    Text("Choose a person").tag("")
+                    ForEach(people.filter { !$0.flag("disabled") }) { Text($0.text("name", $0.text("email"))).tag($0.id) }
+                }
+                Button("Route project") {
+                    Task {
+                        await page.send(workspace, .ledgerRoute(slug: slug, userID: person), then: "/api/admin/research", "Routed")
+                        if page.activity.problem == nil { slug = ""; person = "" }
+                    }
+                }
+                .disabled(slug.isEmpty || person.isEmpty)
+            } header: { Text("Ledger projects") } footer: {
+                Text("Each task runs for the person its Ledger project is routed to, while they have no Ledger of their own. Tasks in other projects are not run.")
             }
         }
         .formStyle(.grouped)
+        .disabled(page.activity.busy)
         .navigationTitle("Server Ledger")
-        .task { await page.load(workspace, "/api/admin/research") }
+        .task {
+            await page.load(workspace, "/api/admin/research")
+            url = page.data.object("settings").text("url")
+            people = (try? await workspace.admin { try await workspace.api.call("/api/admin/users") }.records("users")) ?? []
+        }
+        .confirmationDialog("Remove the route for \(removing?.text("slug") ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                if let r = removing { Task { await page.send(workspace, .ledgerRoute(slug: r.text("slug"), userID: nil), then: "/api/admin/research", "Removed") } }
+            }
+        } message: { Text("Tasks in this Ledger project are no longer run.") }
     }
 }
 
@@ -311,6 +299,7 @@ struct AdminApi: View {
     let workspace: Workspace
     @State private var page = AdminPage()
     @State private var maxKeys = 5
+    @State private var people: [Record] = []
     var body: some View {
         Form {
             ActivityRows(activity: page.activity)
@@ -325,13 +314,82 @@ struct AdminApi: View {
                     Task { await page.send(workspace, .apiPolicy(enabled: nil, maxKeys: maxKeys, revision: s.number("revision") ?? 1), then: "/api/admin/api-keys") }
                 }
                 .disabled(maxKeys == s.number("maxKeysPerAccount"))
-            } footer: { Text("Each person's daily limit and revoking their keys open on the web.") }
+            } footer: { Text("Turning keys off ends running API calls; people can still see and revoke their keys.") }
+            if !people.isEmpty {
+                Section("People") {
+                    ForEach(people) { user in
+                        NavigationLink { AdminApiPerson(workspace: workspace, user: user).adminOnly(workspace) } label: { RowTitle(title: user.text("name", user.text("email")), detail: user.text("email")) }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("API")
         .task {
             await page.load(workspace, "/api/admin/api-keys")
             maxKeys = page.data.object("settings").number("maxKeysPerAccount") ?? maxKeys
+            people = (try? await workspace.admin { try await workspace.api.call("/api/admin/users") }.records("users")) ?? []
+        }
+    }
+}
+
+/// One person's API: their limit per day, their keys and today's use, and revoking all their keys.
+struct AdminApiPerson: View {
+    let workspace: Workspace
+    let user: Record
+    @State private var page = AdminPage()
+    @State private var editing = false
+    @State private var revoking = false
+    @State private var amount = ""
+
+    var body: some View {
+        Form {
+            ActivityRows(activity: page.activity)
+            let a = page.data.object("account")
+            if page.data.fields["account"] != nil {
+                Section("API") {
+                    HStack {
+                        Text("API limit per day")
+                        Spacer()
+                        Button { amount = a.number("overrideDailyTokenCap").map(String.init) ?? ""; editing = true } label: {
+                            StatePill(text: capLabel(a), tint: a.number("overrideDailyTokenCap") == 0 ? .red : a.number("overrideDailyTokenCap") == nil ? .secondary : .orange)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("admin-api-person-limit")
+                    }
+                    LabeledContent("Keys", value: String(a.number("keyCount") ?? 0))
+                    LabeledContent("Used today", value: "\(Words.tokens(a.object("today").number("chargedTokens"))) of \(Words.tokens(a.number("effectiveDailyTokenCap")))")
+                }
+                Section {
+                    Button("Revoke all API keys", role: .destructive) { revoking = true }.disabled((a.number("keyCount") ?? 0) == 0)
+                } footer: { Text("Programs using this person's keys stop working at once. Their usage stays.") }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(page.activity.busy)
+        .navigationTitle(user.text("name", user.text("email")))
+        .task { await page.load(workspace, path) }
+        .refreshable { await page.load(workspace, path) }
+        .alert("API limit per day", isPresented: $editing) {
+            TextField("Empty for the maximum", text: $amount)
+            Button("Save") {
+                let digits = amount.filter(\.isNumber)
+                Task { await page.send(workspace, .apiAccount(userID: user.id, cap: digits.isEmpty ? nil : Int(digits), revision: page.data.object("account").number("revision") ?? 1), then: path) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Empty is the maximum, \(AdminAction.accountDailyMax.formatted()). 0 turns the API off for this person.") }
+        .confirmationDialog("Revoke all API keys?", isPresented: $revoking, titleVisibility: .visible) {
+            Button("Revoke all", role: .destructive) { Task { await page.send(workspace, .revokeApiKeys(userID: user.id), then: path, "Keys revoked") } }
+        } message: { Text("Programs using \(user.text("name", "this person"))'s keys stop working at once. Their usage stays in the totals.") }
+    }
+
+    private var path: String { "/api/admin/users/\(user.id)/api-keys" }
+
+    private func capLabel(_ a: Record) -> String {
+        switch a.number("overrideDailyTokenCap") {
+        case nil: "Maximum"
+        case 0?: "No API"
+        case let n?: n.formatted()
         }
     }
 }
@@ -368,7 +426,5 @@ struct AdminUsage: View {
 }
 
 private extension Record {
-    var chatKey: String { text("chatId") }
-    var nodeKey: String { text("id") }
     var routeKey: String { text("slug") }
 }

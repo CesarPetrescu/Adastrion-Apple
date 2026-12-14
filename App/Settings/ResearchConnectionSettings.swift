@@ -139,6 +139,7 @@ private extension Record { var slugKey: String { text("slug") } }
 struct ResearchOptions: View {
     let workspace: Workspace
     let connection: Record
+    var title = "Save options"
     let save: ([String: Any]) -> Void
     @State private var harness = "pi"
     @State private var model = ""
@@ -164,7 +165,7 @@ struct ResearchOptions: View {
         TextField("From (HH:MM, empty for any time)", text: $start)
         TextField("Until (HH:MM)", text: $end)
         TextField("Time zone", text: $zone)
-        Button("Save options") {
+        Button(title) {
             save(["harness": harness, "model": model, "concurrency": concurrency, "windowStart": start, "windowEnd": end, "timeZone": zone])
         }
         .onAppear {
