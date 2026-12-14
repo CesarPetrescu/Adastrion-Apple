@@ -24,7 +24,7 @@ struct AccessSettings: View {
         .disabled(activity.busy)
         .task { await load() }
         .refreshable { await load() }
-        .sheet(item: $page, onDismiss: { Task { await load() } }) { WebPanel(workspace: workspace, page: $0) }
+        .sheet(item: $page, onDismiss: { Task { await load() } }) { PageSheet(workspace: workspace, page: $0) }
         .confirmationDialog("Allow without asking?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Allow") { if let pending { write(.rule(pending.line, option: pending.option, confirmed: true)) } }
             Button("Cancel", role: .cancel) { pending = nil }

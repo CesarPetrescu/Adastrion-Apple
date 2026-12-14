@@ -326,7 +326,7 @@ private struct QuestionView: View {
     }
 }
 
-private struct PostView: View {
+struct PostView: View {
     let api: CoreAPI
     let post: Post
     var choose: (String) -> Void = { _ in }

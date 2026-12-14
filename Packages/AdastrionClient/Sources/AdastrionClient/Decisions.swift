@@ -109,4 +109,10 @@ public extension CoreAPI {
             if cursor >= page.number("lastSeq") ?? 0 { return events }
         }
     }
+
+    /// A task's or work item's run, read only: its newest 80 entries, or the 80 before `before` (for `Transcript.page`).
+    func history(_ chat: String, before: String? = nil) async throws -> Record {
+        guard UUID(uuidString: chat) != nil else { throw CoreError("This conversation is not available.") }
+        return try await call("/api/chats/" + chat, query: before.map { ["limit": "80", "before": $0] } ?? ["limit": "80"])
+    }
 }
