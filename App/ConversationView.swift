@@ -127,6 +127,7 @@ struct ConversationView: View {
     private var readOnlyReason: String {
         if chat.managed { return "This conversation is managed by its task." }
         if chat.archived { return "Archived Code session" }
+        if !workspace.link.online { return "This device is offline. Reconnect to continue." }
         if workspace.device(chat)?.flag("online") != true { return "Computer offline. Reconnect it to continue." }
         if workspace.folder(chat)?.flag("appControl") != true { return "Turn on App control in this folder on the computer." }
         if !workspace.controller.supports(workspace.device(chat)) { return "Apple control requires an updated server and Code companion." }

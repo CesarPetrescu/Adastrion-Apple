@@ -82,6 +82,7 @@ private struct StartCodeView: View {
     @State private var key = UUID()
     @State private var sending = false
     @State private var failure: String?
+    @FocusState private var typing: Bool
     var body: some View {
         Form {
             Section("Run on this computer") {
@@ -98,13 +99,15 @@ private struct StartCodeView: View {
                         ultra = $0; key = UUID()
                     }))
                 }
-                TextField("First task (optional)",text:$objective,axis:.vertical).lineLimit(2...8)
+                TextField("First task (optional)",text:$objective,axis:.vertical).lineLimit(2...8).focused($typing)
             }
             if let failure { Text(failure).foregroundStyle(.red) }
             Button("Start Pi session") { Task { await start() } }.buttonStyle(.borderedProminent)
         }
         .formStyle(.grouped)
         .scrollDismissesKeyboard(.interactively)
+        // This short form barely scrolls, so dragging can't dismiss the keyboard; "Done" can.
+        .toolbar { ToolbarItemGroup(placement:.keyboard) { Spacer(); Button("Done") { typing = false } } }
         .onChange(of:objective) { _,_ in key = UUID() }
         .onChange(of:worktree) { _,_ in key = UUID() }
         .onChange(of:model) { _,_ in key = UUID() }
