@@ -9,6 +9,7 @@ let package = Package(
     products: [.library(name: "AdastrionClient", targets: ["AdastrionClient", "AdastrionHost"])],
     // CryptoKit on Apple platforms; swift-crypto provides the same API on Linux only.
     // SwiftMath (MIT; its bundled math fonts are OFL/GUST) draws LaTeX on Apple platforms only, pinned exactly.
+    // ponytail: its ~7 MB of fonts also ride in the share extension, which links this product; give the app its own product if size matters.
     dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0"),
                    .package(url: "https://github.com/mgriebling/SwiftMath.git", exact: "1.7.3")],
     targets: [
