@@ -204,6 +204,8 @@ struct ApiKeySettings: View {
     @State private var secret: String?
     @State private var pending: (key: Record, action: ApiKeyAction)?
     @State private var confirming = false
+    @State private var limiting: Record?
+    @State private var limit = ""
 
     var body: some View {
         Form {
@@ -245,6 +247,13 @@ struct ApiKeySettings: View {
         .confirmationDialog(confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
             Button(confirmTitle, role: .destructive) { if let pending { act(pending.key, pending.action) } }
         } message: { Text(confirmMessage) }
+        .alert("Daily limit", isPresented: Binding(get: { limiting != nil }, set: { if !$0 { limiting = nil } })) {
+            TextField("Tokens a day", text: $limit)
+            Button("Save") { if let key = limiting { act(key, .limit(Int(limit.filter(\.isNumber)) ?? 0)) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Tokens this key may use each UTC day, within your account's \(Words.tokens(overview.number("effectiveDailyTokenCap"))).")
+        }
     }
 
     private var confirmTitle: String {
@@ -263,6 +272,8 @@ struct ApiKeySettings: View {
             Text(usage(key.object("today").number("chargedTokens"), key.number("dailyTokenCap")) + " today")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
+                Button("Daily limit") { limit = String(key.number("dailyTokenCap") ?? 0); limiting = key }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("api-key-limit-" + key.id)
                 Button("Rotate") { pending = (key, .rotate); confirming = true }.buttonStyle(.bordered)
                 Button("Revoke", role: .destructive) { pending = (key, .revoke); confirming = true }.buttonStyle(.bordered)
                     .accessibilityIdentifier("api-key-revoke-" + key.id)

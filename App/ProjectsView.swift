@@ -100,6 +100,7 @@ struct ProjectEditor: View {
                     NavigationLink("Continuous work") { ContinuousView(workspace:workspace,project:group).adminOnly(workspace) }
                 }
                 NavigationLink("Conversations and storage") { ProjectOverview(workspace:workspace,project:group) }
+                NavigationLink("Access") { AccessProjectPage(workspace:workspace,id:group.id) }.accessibilityIdentifier("project-access")
                 Button("Open on web") { page = .project(group.id) }
             }
             Section("Members") {

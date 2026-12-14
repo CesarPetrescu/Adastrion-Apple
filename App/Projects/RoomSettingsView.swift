@@ -89,6 +89,7 @@ struct RoomSettingsView: View {
                         .disabled(!thread && confirm.trimmingCharacters(in:.whitespaces) != room.text("title"))
                 } footer: { Text("It goes for everyone. The project owner can restore it for 7 days.") }
             }
+            if !room.id.isEmpty { NavigationLink("Access") { AccessRoomPage(workspace:workspace,id:id) }.accessibilityIdentifier("room-access") }
             Section { WebFallbackButton(workspace:workspace,page:.group(project,id)) }
         }
         .formStyle(.grouped)
