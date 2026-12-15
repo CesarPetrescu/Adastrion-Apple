@@ -393,21 +393,56 @@ private struct ConversationImage: View {
     }
 }
 
-private struct FormattedText: View {
+struct FormattedText: View {
     let text: String
+    var body: some View { ChatBlocks(blocks: ChatBlock.parse(text)) }
+}
+
+private struct ChatBlocks: View {
+    let blocks: [ChatBlock]
     var body: some View {
-        let sections = text.components(separatedBy:"\u{60}\u{60}\u{60}")
-        ForEach(sections.indices,id:\.self) { index in
-            let part = sections[index].trimmingCharacters(in:.newlines)
-            if index % 2 == 1 {
-                let code = part.split(separator:"\n",maxSplits:1,omittingEmptySubsequences:false)
-                ScrollView(.horizontal) {
-                    Text(verbatim:String(code.last ?? "")).font(.system(.callout,design:.monospaced))
-                        .textSelection(.enabled).padding(12)
-                }.background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:12))
-            } else if !part.isEmpty {
-                MathMarkdown(text:part)
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(blocks.indices, id:\.self) { i in
+                switch blocks[i] {
+                case .title(let n, let title):
+                    MathMarkdown(text:title).font(n == 1 ? .title2 : n == 2 ? .title3 : .headline)
+                        .fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                case .rule: Divider().padding(.vertical,4)
+                case .paragraph(let value): MathMarkdown(text:value)
+                case .code(let language, let code):
+                    VStack(alignment:.leading,spacing:4) {
+                        if !language.isEmpty { Text(verbatim:language).font(.caption).foregroundStyle(.secondary) }
+                        ScrollView(.horizontal) {
+                            Text(verbatim:code).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
+                        }
+                    }.padding(12).background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:12))
+                case .group(let marker, let content):
+                    HStack(alignment:.top,spacing:8) {
+                        if marker.isEmpty { Rectangle().fill(.secondary.opacity(0.5)).frame(width:3) }
+                        else { Text(verbatim:marker).foregroundStyle(.secondary) }
+                        ChatBlocks(blocks:content)
+                    }.fixedSize(horizontal:false,vertical:true)
+                case .grid(let columns, let rows):
+                    ScrollView(.horizontal) {
+                        Grid(horizontalSpacing:0,verticalSpacing:0) {
+                            ForEach(rows.indices,id:\.self) { r in
+                                GridRow {
+                                    ForEach(rows[r].indices,id:\.self) { c in
+                                        VStack(alignment:.leading) { MathMarkdown(text:rows[r][c]) }
+                                            .fontWeight(r == 0 ? .semibold : .regular)
+                                            .padding(8).frame(maxWidth:320)
+                                            .gridColumnAlignment(alignment(columns, c))
+                                    }
+                                }.background(.secondary.opacity(r == 0 ? 0.13 : r % 2 == 0 ? 0.055 : 0))
+                            }
+                        }.clipShape(RoundedRectangle(cornerRadius:8))
+                    }
+                }
             }
         }
+    }
+    private func alignment(_ columns:[ChatBlock.Column], _ c:Int) -> HorizontalAlignment {
+        guard columns.indices.contains(c) else { return .leading }
+        switch columns[c] { case .left: return .leading; case .center: return .center; case .right: return .trailing }
     }
 }

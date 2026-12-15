@@ -11,9 +11,11 @@ let package = Package(
     // SwiftMath (MIT; its bundled math fonts are OFL/GUST) draws LaTeX on Apple platforms only, pinned exactly.
     // ponytail: its ~7 MB of fonts also ride in the share extension, which links this product; give the app its own product if size matters.
     dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", "3.9.0"..<"4.0.0"),
+                   .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.6.0"),
                    .package(url: "https://github.com/mgriebling/SwiftMath.git", exact: "1.7.3")],
     targets: [
         .target(name: "AdastrionClient", dependencies: [
+            .product(name: "Markdown", package: "swift-markdown"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
             .product(name: "SwiftMath", package: "SwiftMath", condition: .when(platforms: [.iOS, .macOS]))
         ]),
