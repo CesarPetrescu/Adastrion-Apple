@@ -94,6 +94,7 @@ final class ThisMac {
             self.host = host
             status = host.status
             host.start()
+            MacUpdates.shared.report()
         } catch { fail(error) }
     }
 
@@ -140,6 +141,11 @@ final class ThisMac {
         state = await host.link.state
     }
 
+    var canUpdate: Bool { host?.canUpdate ?? true }
+    func updateStatus(_ state:String, version:String?, automatic:Bool) {
+        host?.reportUpdate(state,version:version,automatic:automatic)
+    }
+
     func stopAll() { host?.stopAll() }
 
     func signOut() async {
@@ -172,7 +178,7 @@ final class ThisMac {
 
 /// The host starts with the app, window or not, and keeps running in the menu bar when the windows close.
 @MainActor final class ThisMacAppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) { _ = ThisMac.shared }
+    func applicationDidFinishLaunching(_ notification: Notification) { _ = ThisMac.shared; MacUpdates.shared.start() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     /// Quit waits for what was turned off or forgotten here to be saved (asking first when it could not be), then
     /// (10 s at most) for Pi to end, so no run outlives the app.
@@ -228,6 +234,7 @@ struct ThisMacView: View {
                 folders
                 work
             }
+            MacUpdateSection()
         }
         .formStyle(.grouped)
         .navigationTitle("This Mac")
@@ -281,6 +288,11 @@ struct ThisMacView: View {
             LabeledContent("Account", value: mac.state?.account.email ?? "")
             LabeledContent("Device", value: mac.state?.deviceName ?? "")
             LabeledContent("Server", value: mac.state?.server ?? "")
+            if mac.status.agentLimit > 0 {
+                LabeledContent("Agents") {
+                    Text("\(mac.status.sessions.filter { $0.busy }.count) of \(mac.status.agentLimit) active · \(mac.status.waiting) waiting")
+                }
+            }
             LabeledContent("Connection") { Pill(text: mac.status.connection, color: mac.status.online ? .green : .orange) }
             if let e = mac.status.lastError { LabeledContent("Last error") { Text(e).foregroundStyle(.red).textSelection(.enabled) } }
             Toggle("Start at login", isOn: Binding(get: { mac.startsAtLogin }, set: { mac.setStartsAtLogin($0) }))

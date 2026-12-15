@@ -13,6 +13,7 @@ final class Channel {
     let link: CoreLink
     let version: String
     let capabilities: [String]
+    var update: () -> Frame = { [:] }
     var onFrame: (Frame) -> Void = { _ in }
     var onState: (State) -> Void = { _ in }
     /// Core closed the channel because this device was signed out there.
@@ -88,7 +89,7 @@ final class Channel {
         let env: Frame = ["os": CoreLink.environmentKind, "kind": CoreLink.environmentKind,
                           "hostLabel": String(ProcessInfo.processInfo.hostName.prefix(256))]
         var hello: Frame = ["type": "hello", "protocol": Wire.protocolVersion, "minProtocol": Wire.protocolVersion, "capabilities": capabilities,
-                            "version": version, "environment": env, "background": [String: Any](), "update": [String: Any](),
+                            "version": version, "environment": env, "background": [String: Any](), "update": update(),
                             "sessions": [Frame](), "moreSessions": false]
         pages = Self.pages(sessions(), first: Wire.maxFrameBytes - ((try? Wire.encode(hello))?.utf8.count ?? 0) - 64)
         hello["sessions"] = pages.removeFirst()
@@ -123,6 +124,7 @@ final class Channel {
             for (i, p) in pages.enumerated() { write(["type": "sessions", "index": i + 1, "last": i == pages.count - 1, "sessions": p]) }
             pages = []
             onlineSince = Date()
+            if agreed.contains("update.hold") { onFrame(["type":"update.hold", "hold":frame["updateHold"] as? Bool ?? true]) }
             set(.online)
             scheduleRenew()
             schedulePing(mine)

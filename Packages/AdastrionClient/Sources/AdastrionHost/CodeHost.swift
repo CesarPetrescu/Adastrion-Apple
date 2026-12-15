@@ -24,6 +24,10 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     public struct Status: Equatable {
         public var connection = "Not connected"
         public var online = false
+        public var updateHold = false
+        public var busy = false
+        public var agentLimit = 0
+        public var waiting = 0
         public var sessions: [SessionStatus] = []
         public var folders: [FolderStatus] = []
         public var lastError: String?
@@ -31,7 +35,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Capabilities this host declares: Core sends only what they cover.
-    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach", "session.helpers", "session.settings", "parallel", "folders.hold"]
+    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach", "session.helpers", "session.settings", "parallel", "folders.hold", "update.hold", "update.status"]
 
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
@@ -39,6 +43,37 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     var channel: Channel!
     var gateway: Loopback!
     var slots = AgentSlots()
+    private var updateHold = false
+    private var updateState = "manual"
+    private var automaticUpdates = false
+    private var updateVersion: String?
+    private var checkedAt: Date?
+    var updateReport: Frame {
+        var info: Frame = ["state":updateState, "installed":version,"platform":"macos","auto":automaticUpdates,
+                           "channel":"stable","updateHold":updateHold]
+        info["version"] = updateVersion
+        if let checkedAt { info["lastCheckAt"] = ISO8601DateFormatter().string(from:checkedAt) }
+        if updateHold { info["waiting"] = "server_hold" }
+        else if updateState == "staged" && workInProgress { info["waiting"] = "busy" }
+        return info
+    }
+    var workInProgress: Bool {
+        !starting.isEmpty || sessions.values.contains { $0.busy || !$0.questions.isEmpty } ||
+            slots.holds.values.contains { $0.expiry > Date() }
+    }
+    public func reportUpdate(_ state: String, version: String? = nil, automatic: Bool) {
+        queue.async { [self] in
+            updateState = state
+            updateVersion = version
+            automaticUpdates = automatic
+            if ["available","current"].contains(state) { checkedAt = Date() }
+            notifyUpdater()
+        }
+    }
+    private func notifyUpdater() {
+        if channel.agreed.contains("update.status") { channel.send(["type":"update.status","update":updateReport],windowed:false) }
+    }
+    public var canUpdate: Bool { queue.sync { !updateHold && !workInProgress } }
     var reportScheduled = false
     var limitsFile: URL!
     var sessions: [String: Session] = [:]
@@ -80,6 +115,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         slots.settings = try? JSONDecoder().decode(AgentSlots.Settings.self, from: Data(contentsOf: limitsFile))
         channel = Channel(queue: queue, link: link, version: version, capabilities: Self.capabilities)
         gateway = try Loopback { [weak self] req, reply in self?.gate(req, reply) }
+        channel.update = { [weak self] in self?.updateReport ?? [:] }
         channel.onFrame = { [weak self] in self?.handle($0) }
         channel.onState = { [weak self] state in
             guard let self else { return }
@@ -171,6 +207,10 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         case .offline(let why): s.connection = why
         case .stopped(let why): s.connection = why
         }
+        s.updateHold = updateHold
+        s.busy = workInProgress
+        s.agentLimit = slots.negotiated ? slots.limit : 0
+        s.waiting = slots.waiting.count
         s.lastError = lastError
         // a Forget not taken by Core yet shows from its saved record, after a relaunch and a failed retry too
         s.folders = folders.map { FolderStatus(folder: $0, syncError: syncErrors[$0.id] ?? (denials[$0.id]?.forget != nil ? Self.notForgotten : nil)) }
@@ -235,6 +275,11 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         let session = (f["chatId"] as? String).flatMap { sessions[$0] }
         let unknown = { (ref: Any?) in self.channel.send(["type": "error", "code": "unknown_session", "message": "This computer has no such session.", "ref": ref ?? "session"]) }
         switch type {
+        case "update.hold":
+            guard let hold = Session.boolean(f["hold"]) else { return }
+            updateHold = hold
+            notifyUpdater()
+            changed()
         case "rpc.req": request(f)
         case "rpc.res": if let id = f["id"] as? String { calls.removeValue(forKey: id)?(f) }
         case "command": command(f)

@@ -20,7 +20,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (en, Base);
 			mainGroup = AC0000000000000000000002;
-			packageReferences = (AC000000000000000000000F);
+			packageReferences = (AC000000000000000000000F, AC00000000000000000000D0);
 			productRefGroup = AC0000000000000000000005;
 			projectDirPath = "";
 			projectRoot = "";
@@ -39,7 +39,7 @@
 			dependencies = (AC00000000000000000000AD);
 			fileSystemSynchronizedGroups = (AC0000000000000000000003);
 			name = AdastrionCode;
-			packageProductDependencies = (AC000000000000000000000E);
+			packageProductDependencies = (AC000000000000000000000E, AC00000000000000000000B1);
 			productName = AdastrionCode;
 			productReference = AC0000000000000000000008;
 			productType = "com.apple.product-type.application";
@@ -57,6 +57,9 @@
 		};
 		AC0000000000000000000023 = {isa = PBXTargetDependency; target = AC0000000000000000000006; targetProxy = AC0000000000000000000024; };
 		AC0000000000000000000024 = {isa = PBXContainerItemProxy; containerPortal = AC0000000000000000000001; proxyType = 1; remoteGlobalIDString = AC0000000000000000000006; remoteInfo = AdastrionCode; };
+		AC00000000000000000000D0 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = {kind = revision; revision = bef2743ccad93e1c04e70c44cd80252d90d2637f; }; };
+		AC00000000000000000000B1 = {isa = XCSwiftPackageProductDependency; package = AC00000000000000000000D0; productName = Sparkle; };
+		AC00000000000000000000B2 = {isa = PBXBuildFile; productRef = AC00000000000000000000B1; platformFilters = (macos, ); };
 		AC000000000000000000000F = {isa = XCLocalSwiftPackageReference; relativePath = Packages/AdastrionClient; };
 		AC000000000000000000000E = {isa = XCSwiftPackageProductDependency; package = AC000000000000000000000F; productName = AdastrionClient; };
 		AC0000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdastrionCode.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -65,7 +68,7 @@
 		AC0000000000000000000017 = {isa = PBXBuildFile; fileRef = AC000000000000000000000D; };
 		AC0000000000000000000018 = {isa = PBXBuildFile; productRef = AC000000000000000000000E; };
 		AC000000000000000000001B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		AC000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018, AC00000000000000000000B2); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001E = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000017); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -126,6 +129,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.5.0;
 				INFOPLIST_FILE = App/Info.plist;
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
 				ADASTRION_APP_BUNDLE = com.adastrion.code.demo;
 				CODE_SIGN_ENTITLEMENTS = "$(ADASTRION_MAIN_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ADASTRION_APP_BUNDLE)";
@@ -152,6 +156,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.5.0;
 				INFOPLIST_FILE = App/Info.plist;
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
 				ADASTRION_APP_BUNDLE = com.adastrion.code.demo;
 				CODE_SIGN_ENTITLEMENTS = "$(ADASTRION_MAIN_ENTITLEMENTS)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ADASTRION_APP_BUNDLE)";

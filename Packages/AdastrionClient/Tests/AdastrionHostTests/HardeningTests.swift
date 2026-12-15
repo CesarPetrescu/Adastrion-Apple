@@ -95,6 +95,23 @@ final class HardeningTests: XCTestCase {
         XCTAssertNil(cfg["apiKey"])
     }
 
+    func testUpdateHolds() async throws {
+        let (host,_) = try await makeHost([])
+        XCTAssertTrue(host.canUpdate)
+        host.queue.sync { host.handle(["type":"update.hold","hold":true]) }
+        host.reportUpdate("staged",version:"0.6",automatic:true)
+        XCTAssertFalse(host.canUpdate)
+        XCTAssertEqual(host.queue.sync { host.channel.update()["waiting"] as? String },"server_hold")
+        host.queue.sync {
+            host.handle(["type":"update.hold","hold":false])
+            host.slots.holds["test"] = (.init("a","a","w","/test"),Date().addingTimeInterval(30))
+        }
+        XCTAssertFalse(host.canUpdate)
+        XCTAssertEqual(host.queue.sync { host.updateReport["waiting"] as? String },"busy")
+        host.queue.sync { host.slots.holds.removeAll() }
+        XCTAssertTrue(host.canUpdate)
+    }
+
     // MARK: helpers
 
     func dir(_ name: String) throws -> String {
