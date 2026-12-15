@@ -24,7 +24,6 @@ public enum ReachAnswer: CaseIterable {
     /// - a card the reviewer could not check: approve it yourself, retry the review, or decline;
     /// - any other waiting card: allow once (or the two hand-over choices while the person holds control), decline,
     ///   or "don't allow here" when Core offers it.
-    /// The "always" choices stay on the web.
     public static func offered(_ post: Record) -> [ReachAnswer] {
         let state = post.text("state")
         if post.text("waitReason") == "human_control" && state != "pending_approval" && !ended.contains(state) { return [.giveControl, .cancel] }

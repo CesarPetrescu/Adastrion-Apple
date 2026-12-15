@@ -52,6 +52,7 @@ struct AccessSettings: View {
                 }
             }
         }
+        Section { NavigationLink("What would Atlas do?") { AtlasWhatIf(workspace:workspace) } }
         Section("Limits for every coworker") { AccessCapRows(caps: o.object("caps"), coworker: nil, page: page, workspace: workspace) }
         Section {
             Picker("Unreviewed files are deleted after", selection: Binding(get: { o.object("files").number("retentionDays") ?? 7 }, set: { days in

@@ -4,7 +4,6 @@ import AdastrionClient
 
 /// A Reach task's proposed posts, one card each: where it goes, its state, and the exact text with its answers below it.
 /// The tapped post opens expanded. The answers sit after the whole text, so approving means scrolling past all of it.
-/// The "always" choices stay on the web page (Open on web).
 struct ReachReview: View {
     let workspace: Workspace
     let task: String
@@ -14,6 +13,7 @@ struct ReachReview: View {
     @State private var open: Set<String> = []
     @State private var problem: String?
     @State private var busy = false
+    @State private var remembering: (offer:AtlasOffer,post:Record)?
     @State private var asking: (answer: ReachAnswer, post: Record)?
 
     var body: some View {
@@ -32,6 +32,11 @@ struct ReachReview: View {
             Button(ask.answer.label,role:ask.answer == .dontAllowHere ? .destructive : nil) { answer(ask.answer,ask.post) }
             Button("Cancel",role:.cancel) {}
         } message: { ask in Text(consequence(ask.answer,ask.post)) }
+        .confirmationDialog(remembering?.offer.label ?? "",isPresented:Binding(get:{ remembering != nil },set:{ if !$0 { remembering = nil } }),
+                            titleVisibility:.visible,presenting:remembering) { choice in
+            Button("Allow and send") { answer(.allowOnce,choice.post,offer:choice.offer) }
+            Button("Cancel",role:.cancel) {}
+        } message: { choice in Text(choice.offer.detail) }
         .webFallback(workspace,.task(task))
     }
 
@@ -65,6 +70,11 @@ struct ReachReview: View {
                     Button(answer.label,role:[ReachAnswer.decline,.dontAllowHere,.cancel].contains(answer) ? .destructive : nil) {
                         if [ReachAnswer.giveControlAndRun,.giveControl,.dontAllowHere].contains(answer) { asking = (answer,post) } else { self.answer(answer,post) }
                     }.accessibilityIdentifier("reach-\(answer)-" + post.id)
+                }
+                if !cards.answered.contains(post.id) {
+                    ForEach(AtlasOffer.choices(post)) { offer in
+                        Button(offer.label) { remembering = (offer,post) }
+                    }
                 }
                 if cards.answered.contains(post.id) {
                     Label("Answered. Pull to refresh if this doesn't update.",systemImage:"clock").font(.caption).foregroundStyle(.secondary)
@@ -121,16 +131,20 @@ struct ReachReview: View {
             : "Runs this in \(title). Commands run right away with your account's rights."
     }
 
-    private func answer(_ answer: ReachAnswer, _ post: Record) {
+    private func answer(_ answer: ReachAnswer, _ post: Record, offer:AtlasOffer? = nil) {
         // a card answered since the last read (a dialog left open, say) never sends again
         guard cards.offered(post).contains(answer) else { return }
         busy = true
         Task {
             var failure: String?
             do {
-                let change = try answer.change(post,key:UUID().uuidString)
+                let key = UUID().uuidString
+                let changes = try offer?.changes(post:post,key:key) ?? [answer.change(post,key:key)]
                 cards.sent(post.id)
-                _ = try await change.send(using:workspace.api)
+                for change in changes {
+                    guard workspace.signedIn() else { return }
+                    _ = try await change.send(using:workspace.api)
+                }
             }
             catch let error as CoreError where error.code == "consent_stale" { cards.refused(post.id); failure = "This changed, review again." }
             catch let error as CoreError where (400..<500).contains(error.status) { cards.refused(post.id); failure = error.localizedDescription }

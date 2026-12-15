@@ -4,7 +4,7 @@ import AdastrionClient
 
 /// A Code session's own page, as the web's session line, Session details, message delivery, Stop and Changes drawer
 /// show it: the computer and its connection, the folder, the terminal command, who has control, what each message waits
-/// for, and Stop, which needs no control. Atlas in the session and the reading switches stay on the web.
+/// for, and Stop, which needs no control.
 struct CodeSessionView: View {
     let workspace: Workspace
     let chat: Record
@@ -100,8 +100,9 @@ struct CodeSessionView: View {
                 if canStop { Text("Stop doesn’t need control.") }
             }
             Section {
+                NavigationLink("Atlas in this session") { AtlasSession(workspace:workspace,chat:chat) }
                 WebFallbackButton(workspace: workspace, page: .codeChat(chat.id))
-            } footer: { Text("Atlas in this session and the reading switches are on the web.") }
+            }
         }
         .navigationTitle("Code session")
         .disabled(activity.busy)
