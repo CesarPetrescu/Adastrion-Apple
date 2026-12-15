@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(macOS) || os(Linux)
 import Foundation
+import CoreFoundation
 
 /// One Code session on this computer: its Pi process, the journal of events Core relays to clients (generation 0 for
 /// the host's own facts before the first engine, then one generation per Pi start, seq from 1), Core's prompts and their
@@ -146,13 +147,23 @@ final class Session {
                 seq[c.g] = (seq[c.g] ?? 0) + c.s
             }
         }
+        let reconnect = resumedOnce
+        resumedOnce = true
         cursor = c
         meta.replica = replica
         replicating = false
-        for e in journal where (e.g, e.s) > c { relay(e.g, e.s, e.event) }
+        let replay = journal.filter { ($0.g, $0.s) > c }
+        for e in replay { relay(e.g, e.s, e.event) }
+        if reconnect {
+            let repeated = Set(replay.compactMap { $0.event["id"] as? String })
+            for (id, q) in questions where q.generation == generation && !repeated.contains(id) {
+                note(q.record)
+            }
+        }
         replicate()
     }
 
+    private var resumedOnce = false
     func disconnected() { cursor = nil; replicating = false }
 
     /// What the hello says about this session.
@@ -228,6 +239,14 @@ final class Session {
 
     /// A Core prompt: refused, or recorded on disk before its receipt and given to Pi in turn. A prompt sent again gets
     /// its receipt again and is never given twice.
+    static func boolean(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+
+    var atlasControl: Bool { (controller?["controller"] as? Frame)?["kind"] as? String == "atlas" }
+    private(set) var atlasTurn = false
+
     func command(_ f: Frame, payload: Frame) {
         let id = f["commandId"] as? String ?? ""
         // sent again: its receipt again, never given twice; one that ended without Pi ends the same way, for good
@@ -244,7 +263,19 @@ final class Session {
             return
         }
         guard let message = payload["message"] as? String else { return host.refuse(id, "bad_frame", "A prompt needs its message.") }
-        let atlas = payload["atlas"] as? Bool == true
+        let atlas = Self.boolean(payload["atlas"]) == true
+        if payload["atlas"] != nil && Self.boolean(payload["atlas"]) == nil {
+            return host.refuse(id, "bad_frame", "Expected an Atlas flag.")
+        }
+        if let reach = payload["reach"] {
+            guard atlas, let post = (reach as? Frame)?["postId"] as? String, !post.isEmpty else {
+                return host.refuse(id, "bad_frame", "Reach requires an Atlas post.")
+            }
+        }
+        if atlasControl && !atlas { return host.refuse(id, "controller_held", "Take control of this session before sending.") }
+        if atlas && payload["recover"] != nil && !meta.atlas {
+            return host.refuse(id, "forbidden", "Only you can confirm recovery in your own session.")
+        }
         if let e = refusal(atlas: atlas) { return host.refuse(id, e.code, e.message) }
         // one made for another engine is not admitted into this one: Core sends it again at the generation it learns
         guard f["generation"] as? Int == generation else { return host.refuse(id, "stale_generation", "The session is at generation \(generation).") }
@@ -301,12 +332,14 @@ final class Session {
             return deliver()
         }
         inFlight = id
+        atlasTurn = atlasTurn || next.atlas
         receipt(id, given: true)
         var rpc: Frame = ["type": "prompt", "message": next.payload["message"] as! String,
                           "streamingBehavior": next.payload["streamingBehavior"] as? String ?? "followUp"]
         if let images = next.payload["images"] { rpc["images"] = images }
         call(rpc, timeout: 1800) { [self] r in
             inFlight = nil
+            if !running && r["success"] as? Bool != true { atlasTurn = false }
             let key = "core:\(id)"
             if r["success"] as? Bool == true {
                 record(id) { $0.outcome = "delivered" }
@@ -502,6 +535,7 @@ final class Session {
         for (_, done) in pending { done(["type": "response", "success": false, "error": "Pi exited."]) }
         if running || p.terminationStatus != 0, lastError == nil { lastError = "Pi exited (\(p.terminationStatus)). \(stderr)" }
         running = false
+        atlasTurn = false
         for id in Array(questions.keys) { resolve(id, outcome: "expired", by: "host", reason: "engine_exited") }
         let reason = p.terminationReason == .exit ? "exit" : "signal", code = Int(p.terminationStatus)
         // its own tree only (its marker), and no new engine before that is done
@@ -575,7 +609,7 @@ final class Session {
         if Self.facts.contains(type) { return }
         switch type {
         case "agent_start": running = true; host.changed()
-        case "agent_settled": running = false; host.changed()
+        case "agent_settled": running = false; atlasTurn = false; host.changed()
         case "extension_ui_request":
             if ["select", "input", "confirm", "editor"].contains(record["method"] as? String ?? ""), let id = record["id"] as? String {
                 questions[id] = (record, generation)
@@ -629,7 +663,8 @@ final class Session {
         let id = f["questionId"] as? String ?? "", key = f["requestKey"] as? String ?? ""
         let response = f["response"] as? Frame ?? [:]
         let refuse = { (code: String, message: String) in self.host.channel.send(["type": "error", "code": code, "message": message, "ref": key]) }
-        let atlas = f["atlas"] as? Bool == true
+        if f["atlas"] != nil && Self.boolean(f["atlas"]) == nil { return refuse("bad_frame", "Expected an Atlas flag.") }
+        let atlas = Self.boolean(f["atlas"]) == true
         if atlas {
             guard meta.atlas else { return refuse("forbidden", "Atlas never answers this session's questions; they come to you.") }
             if let e = host.allowed(meta.workspaceId, atlas: true) { return refuse(e.code, e.message) }
@@ -689,7 +724,7 @@ final class Session {
                 }
             }
             stops = []
-            if confirmed { running = false }
+            if confirmed { running = false; atlasTurn = false }
             host.changed()
             deliver()
         }

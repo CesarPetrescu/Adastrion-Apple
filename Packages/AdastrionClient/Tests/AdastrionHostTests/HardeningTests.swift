@@ -27,6 +27,31 @@ final class HardeningTests: XCTestCase {
         try? FileManager.default.removeItem(at: work)
     }
 
+    func testAtlasControlBoundaries() async throws {
+        var f = folder(try dir("project"))
+        f.atlasDelegation = false
+        let chat = id()
+        try saveMeta(Session.Meta(chatId: chat, workspaceId: f.id, cwd: f.path, cwdId: f.canonicalId, server: server, deviceId: "dev-1"))
+        let (host, sent) = try await makeHost([f])
+        host.queue.sync {
+            func blocked(_ extra: Frame, _ reason: String) {
+                host.handle(["type":"command","chatId":chat,"commandId":id(),"kind":"prompt","generation":0,
+                             "payload":extra.merging(["message":"hello"]) { $1 }])
+                XCTAssertEqual(sent.all.last?["code"] as? String, reason)
+            }
+            blocked(["reach":["postId":id()]], "bad_frame")
+            blocked(["atlas":1], "bad_frame")
+            blocked(["atlas":true,"recover":true], "forbidden")
+            blocked(["atlas":true,"reach":["postId":id()]], "registration_disabled")
+            host.handle(["type":"controller","chatId":chat,"controllerRevision":2,"controller":["kind":"atlas"]])
+            host.handle(["type":"controller","chatId":chat,"controllerRevision":1,"controller":["kind":"app"]])
+            blocked([:], "controller_held")
+            host.handle(["type":"answer","chatId":chat,"questionId":id(),"atlas":true])
+            XCTAssertEqual(sent.all.last?["code"] as? String,"forbidden")
+            XCTAssertTrue(host.sessions[chat]!.meta.commands.isEmpty)
+        }
+    }
+
     // MARK: helpers
 
     func dir(_ name: String) throws -> String {

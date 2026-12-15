@@ -31,7 +31,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Capabilities this host declares: Core sends only what they cover.
-    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation"]
+    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach"]
 
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
@@ -402,7 +402,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     /// On the queue: the denials applied, and what they no longer cover stopped.
     private func enforce() {
         folders = folders.map { $0.counting(denials[$0.id]) }
-        for s in sessions.values where allowed(s.meta.workspaceId) != nil {
+        for s in sessions.values where allowed(s.meta.workspaceId, atlas: s.atlasTurn) != nil {
             s.revoke() // what was queued for Pi does not reach it
             if s.busy { s.stop([:], by: "host") }
         }
@@ -631,6 +631,15 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         }
         let params = req.body.isEmpty ? Frame() : (try? JSONSerialization.jsonObject(with: req.body)) as? Frame
         guard let params else { return reply.json(400, ["error": "invalid_input", "message": "The body must be a JSON object."]) }
+        if method == "agents/step" {
+            let role = params["role"] as? String
+            let denial = queue.sync { () -> HostError? in
+                let s = entry.session
+                guard sessions[chatId] === s, s.generation == generation else { return HostError("stale_generation", "Session ended.") }
+                return allowed(s.meta.workspaceId, atlas: role != "human" && role != "agent")
+            }
+            if let denial { return reply.json(200, ["allowed": false, "reason": denial.message]) }
+        }
         let id = "h" + Session.secret().prefix(24) // Core ids start with a letter or digit; base64url may not
         queue.async { [self] in
             guard channel.state == .online else { return reply.json(503, ["error": "core_unavailable", "message": "Adastrion is unreachable."]) }
