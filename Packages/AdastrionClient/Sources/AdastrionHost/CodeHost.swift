@@ -31,13 +31,16 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Capabilities this host declares: Core sends only what they cover.
-    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach", "session.helpers", "session.settings"]
+    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach", "session.helpers", "session.settings", "parallel", "folders.hold"]
 
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
     let version: String
     var channel: Channel!
     var gateway: Loopback!
+    var slots = AgentSlots()
+    var reportScheduled = false
+    var limitsFile: URL!
     var sessions: [String: Session] = [:]
     var byKey: [String: (session: Session, kind: String)] = [:]
     var calls: [String: (Frame) -> Void] = [:]
@@ -72,11 +75,15 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         folders = state.folders
         denials = state.denied ?? [:]
         revision = denials.values.flatMap { [$0.app, $0.atlas, $0.forget].compactMap { $0 } }.max() ?? 0
+        let identity = sha256Hex(Data((state.server + "/" + state.deviceId).utf8))
+        limitsFile = HostPaths.home.appendingPathComponent("limits-" + identity + ".json")
+        slots.settings = try? JSONDecoder().decode(AgentSlots.Settings.self, from: Data(contentsOf: limitsFile))
         channel = Channel(queue: queue, link: link, version: version, capabilities: Self.capabilities)
         gateway = try Loopback { [weak self] req, reply in self?.gate(req, reply) }
         channel.onFrame = { [weak self] in self?.handle($0) }
         channel.onState = { [weak self] state in
             guard let self else { return }
+            slots.negotiated = state == .online && channel.agreed.contains("parallel")
             if state != .online { sessions.values.forEach { $0.disconnected() }; commandChunks = [:] }
             // a grant turned off in an app while this computer was away counts from now
             else { Task { try? await self.sync() } }
@@ -175,7 +182,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         return s
     }
 
-    func changed() { onChange(snapshot()) }
+    func changed() { onChange(snapshot()); reportAgents() }
 
     static let notForgotten = "Sync failed. Not forgotten yet (its work stays off): Adastrion has not removed it; it is asked again at every sync."
 
@@ -290,6 +297,9 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
             }
         }
         switch method {
+        case "device/settings", "agents/stop-all", "folder/hold", "folder/release":
+            do { reply(.success(try parallelRequest(method,params))) }
+            catch { reply(.failure(error as? HostError ?? HostError("internal","Could not save agent settings."))) }
         case "session/settings":
             guard let chat = params["chatId"] as? String, let s = sessions[chat] else {
                 return reply(.failure(HostError("unknown_session", "No such session here.")))

@@ -342,6 +342,7 @@ final class Session {
         if let e = refusal(atlas: atlas) { return host.refuse(id, e.code, e.message) }
         // one made for another engine is not admitted into this one: Core sends it again at the generation it learns
         guard f["generation"] as? Int == generation else { return host.refuse(id, "stale_generation", "The session is at generation \(generation).") }
+        guard host.claim(self, command: id) else { return }
         // trimmed only once the admission is saved
         let before = meta.commands
         meta.commands.append(Command(id: id))
@@ -779,6 +780,7 @@ final class Session {
         if f["type"] != nil, f["generation"] as? Int != generation {
             return host.channel.send(["type": "error", "code": "stale_generation", "message": "The session is at generation \(generation).", "ref": key])
         }
+        host.slots.waiting.removeAll { $0.agent.chat == chatId }
         note(["type": "stop_requested", "by": by, "requestKey": key])
         failQueued(code: "stopped", message: "Stopped before it reached Pi.")
         stops.append((f, key, by))
