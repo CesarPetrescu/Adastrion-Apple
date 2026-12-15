@@ -8,7 +8,8 @@ import AdastrionClient
     let api: CoreAPI
     var access: BrowserControl
     var status = Record()
-    var width = 0.0, height = 0.0
+    var width = 0.0
+    var height = 0.0
     var image: Data?
     var problem: String?
     var live = false
@@ -100,7 +101,8 @@ struct AgentBrowser: View {
     @State private var browser = "chrome"
     @State private var generation = 0
     @State private var session: AgentBrowserSession?
-    @State private var url = "", typed = ""
+    @State private var url = ""
+    @State private var typed = ""
     @Environment(\.scenePhase) private var phase
 
     var body: some View {

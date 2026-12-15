@@ -67,3 +67,21 @@ jobs:
           path: build/attachments/
           if-no-files-found: ignore
           retention-days: 1
+
+  watch:
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test watch session boundaries and build standalone watchOS client
+        run: bash scripts/watch.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name != 'pull_request'
+        with:
+          name: AdastrionCode-watch
+          path: build/packages/AdastrionWatch-unsigned.zip
+          if-no-files-found: error
+          retention-days: 1

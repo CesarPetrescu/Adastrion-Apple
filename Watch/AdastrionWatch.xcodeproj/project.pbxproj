@@ -1,0 +1,63 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+ AC0000000000000000000001 = { isa = PBXProject; attributes = {LastUpgradeCheck = 2600;}; buildConfigurationList = AC0000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base,); mainGroup = AC0000000000000000000003; productRefGroup = AC0000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (AC0000000000000000000005,); };
+ AC0000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (AC0000000000000000000006,AC0000000000000000000007,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ AC0000000000000000000003 = { isa = PBXGroup; children = (AC0000000000000000000008,AC0000000000000000000009,AC0000000000000000000010,AC0000000000000000000004,); sourceTree = "<group>"; };
+ AC0000000000000000000004 = { isa = PBXGroup; children = (AC0000000000000000000011,); name = Products; sourceTree = "<group>"; };
+ AC0000000000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = AC0000000000000000000012; buildPhases = (AC0000000000000000000013,AC0000000000000000000014,AC0000000000000000000015,); buildRules = (); dependencies = (); name = AdastrionWatch; productName = AdastrionWatch; productReference = AC0000000000000000000011; productType = "com.apple.product-type.application"; };
+ AC0000000000000000000006 = { isa = XCBuildConfiguration; buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+ AC0000000000000000000007 = { isa = XCBuildConfiguration; buildSettings = { SWIFT_COMPILATION_MODE = wholemodule; }; name = Release; };
+ AC0000000000000000000008 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AdastrionWatch.swift; sourceTree = "<group>"; };
+ AC0000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/WatchClient/WatchClient.swift; sourceTree = "<group>"; };
+ AC0000000000000000000010 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
+ AC0000000000000000000011 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdastrionWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ AC0000000000000000000012 = { isa = XCConfigurationList; buildConfigurations = (AC0000000000000000000016,AC0000000000000000000017,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ AC0000000000000000000013 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018,AC0000000000000000000019,); runOnlyForDeploymentPostprocessing = 0; };
+ AC0000000000000000000014 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ AC0000000000000000000015 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000020,); runOnlyForDeploymentPostprocessing = 0; };
+ AC0000000000000000000018 = { isa = PBXBuildFile; fileRef = AC0000000000000000000008; };
+ AC0000000000000000000019 = { isa = PBXBuildFile; fileRef = AC0000000000000000000009; };
+ AC0000000000000000000020 = { isa = PBXBuildFile; fileRef = AC0000000000000000000010; };
+ AC0000000000000000000016 = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+    SDKROOT = watchos;
+    SUPPORTED_PLATFORMS = "watchos watchsimulator";
+    TARGETED_DEVICE_FAMILY = 4;
+    WATCHOS_DEPLOYMENT_TARGET = 10.0;
+    SWIFT_VERSION = 5.0;
+    GENERATE_INFOPLIST_FILE = YES;
+    INFOPLIST_KEY_CFBundleDisplayName = Adastrion;
+    INFOPLIST_KEY_WKApplication = YES;
+    INFOPLIST_KEY_WKWatchOnly = YES;
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+    PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.watch;
+    PRODUCT_NAME = AdastrionWatch;
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 0.1.0;
+    CODE_SIGN_STYLE = Automatic;
+    CLANG_ENABLE_MODULES = YES;
+  }; };
+ AC0000000000000000000017 = { isa = XCBuildConfiguration; name = Release; buildSettings = {
+    SDKROOT = watchos;
+    SUPPORTED_PLATFORMS = "watchos watchsimulator";
+    TARGETED_DEVICE_FAMILY = 4;
+    WATCHOS_DEPLOYMENT_TARGET = 10.0;
+    SWIFT_VERSION = 5.0;
+    GENERATE_INFOPLIST_FILE = YES;
+    INFOPLIST_KEY_CFBundleDisplayName = Adastrion;
+    INFOPLIST_KEY_WKApplication = YES;
+    INFOPLIST_KEY_WKWatchOnly = YES;
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+    PRODUCT_BUNDLE_IDENTIFIER = com.adastrion.code.watch;
+    PRODUCT_NAME = AdastrionWatch;
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 0.1.0;
+    CODE_SIGN_STYLE = Automatic;
+    CLANG_ENABLE_MODULES = YES;
+  }; };
+ };
+ rootObject = AC0000000000000000000001;
+}
