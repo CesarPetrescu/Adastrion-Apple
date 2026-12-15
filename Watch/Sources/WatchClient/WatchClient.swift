@@ -27,6 +27,27 @@ struct Row: Identifiable {
         let state = object("supervision").text("state")
         return !id.isEmpty && (state.isEmpty || state == "user") && ["select","confirm","input"].contains(text("method"))
     }
+    /// Small project-only approvals. Anything ambiguous needs the larger review on a phone.
+    var projectReview: String? {
+        let p = object("package")
+        guard text("digest").count == 64, text("digest").allSatisfy(\.isHexDigit),
+              ["coordinator","specialist"].contains(text("destination")), data["message"] == nil || data["message"] is NSNull,
+              !p.text("objective").isEmpty, p.data["projectPermissions"] == nil || (p.data["projectPermissions"] as? [Any])?.isEmpty == true,
+              Set(p.data.keys).isSubset(of:["objective","acceptance","sources","projectPermissions"]),
+              p.data["acceptance"] == nil || p.data["acceptance"] is [String],
+              p.data["sources"] == nil || p.data["sources"] is [[String:Any]] else { return nil }
+        var body = [p.text("objective")]
+        for item in p.data["acceptance"] as? [String] ?? [] { body.append("• " + item) }
+        for source in p.rows("sources") {
+            guard !source.text("excerpt").isEmpty else { return nil }
+            let scope = source.text("projectId").isEmpty ? "Personal" : "Project"
+            let title = [scope,source.text("title"),source.text("locator"),source.text("type"),source.text("status")]
+                .filter { !$0.isEmpty }.joined(separator:" · ")
+            body.append(title + "\n" + source.text("excerpt"))
+        }
+        let text = body.joined(separator:"\n\n")
+        return text.utf8.count <= 4000 ? text : nil
+    }
     var canReview:Bool {
         !["device_code","existing_chat"].contains(text("destination")) && object("reachTarget").data.isEmpty &&
         object("target").text("chatId").isEmpty && object("target").text("roomId").isEmpty &&

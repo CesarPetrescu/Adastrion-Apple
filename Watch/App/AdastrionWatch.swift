@@ -365,9 +365,8 @@ private struct WatchReview:View {
                 let projectID = card.text("projectId").isEmpty ? t.text("projectId") : card.text("projectId")
                 guard let p = try await api.call("/api/projects").rows("projects").first(where:{ $0.id == projectID }) else { throw fallback }
                 project = p.text("name")
-                let all = try JSONSerialization.data(withJSONObject:card.data,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
-                guard all.count < 16000 else { throw fallback }
-                summary = String(decoding:all,as:UTF8.self)
+                guard let review = card.projectReview else { throw fallback }
+                summary = review
                 digest = card.text("digest")
             } catch { problem = error.localizedDescription }
         }

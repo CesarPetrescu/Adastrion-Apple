@@ -40,6 +40,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
     let version: String
+    let permissionScope = UUID()
     var channel: Channel!
     var gateway: Loopback!
     var slots = AgentSlots()

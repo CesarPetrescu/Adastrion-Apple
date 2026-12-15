@@ -24,7 +24,7 @@ final class ThisMac {
     private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
     var signIn: SignIn?
     var error: String?
-    @ObservationIgnored private var host: CodeHost?
+    @ObservationIgnored private(set) var host: CodeHost?
     @ObservationIgnored private var pending: Task<Void, Never>?
 
     /// Only credentials the person at this Mac accepted do remote work.
@@ -213,6 +213,7 @@ struct ThisMacView: View {
     @State private var server = "https://chat.adastrion.com"
     @State private var consent: Consent?
     @State private var forgetting: HostState.Folder?
+    @State private var permissionFolder: HostState.Folder?
 
     private struct Consent: Identifiable {
         let folder: HostState.Folder
@@ -238,6 +239,7 @@ struct ThisMacView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("This Mac")
+        .sheet(item:$permissionFolder) { MacProjectPermissions(folder:$0) }
         .alert(consent?.atlas == true ? "Turn on Atlas delegation?" : "Turn on App control?",
                isPresented: Binding(get: { consent != nil }, set: { if !$0 { consent = nil } }), presenting: consent) { c in
             Button("Turn on") { Task { await mac.set(c.folder, app: c.atlas ? nil : true, atlas: c.atlas ? true : nil) } }
@@ -319,6 +321,7 @@ struct ThisMacView: View {
                     Toggle("Atlas delegation", isOn: Binding(get: { f.atlasDelegation }, set: { on in
                         if on { consent = Consent(folder: f, atlas: true) } else { Task { await mac.set(f, atlas: false) } }
                     })).disabled(!f.appControl)
+                    Button("Project data permissions…") { permissionFolder = f }.buttonStyle(.link)
                     if let e = s.syncError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 }.padding(.vertical, 4)
             }

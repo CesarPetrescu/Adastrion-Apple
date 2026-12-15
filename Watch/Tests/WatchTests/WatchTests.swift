@@ -23,6 +23,19 @@ final class WatchTests:XCTestCase {
         XCTAssertTrue(Row(["id":id,"method":"confirm"]).answerable)
         XCTAssertFalse(Row(["destination":"device_code","state":"waiting","reason":"consent"]).canReview)
     }
+    func testReviewShowsMaterialOrDefers() {
+        let digest = String(repeating:"0",count:64)
+        let package: [String:Any] = ["objective":"Review", "acceptance":["Check"],
+                                      "sources":[["title":"File","excerpt":"Material"]]]
+        var row = Row(["digest":digest,"package":package,"destination":"coordinator"])
+        XCTAssertTrue(row.projectReview?.contains("Personal · File") == true)
+        XCTAssertTrue(row.projectReview?.contains("Material") == true)
+        row.data["destination"] = "device_code"
+        XCTAssertNil(row.projectReview)
+        row.data["destination"] = "specialist"
+        row.data["package"] = ["objective":"Review","attachments":["extra"]]
+        XCTAssertNil(row.projectReview)
+    }
     func testConversation() {
         XCTAssertEqual(Row(["message":["role":"assistant","content":[["type":"text","text":"Hello"],["type":"thinking","text":"hidden"]]]]).content,"Hello")
         XCTAssertEqual(Row(["message":["role":"tool","content":"hidden"]]).content,"")

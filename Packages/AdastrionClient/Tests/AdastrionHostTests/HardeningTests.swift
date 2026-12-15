@@ -112,6 +112,29 @@ final class HardeningTests: XCTestCase {
         XCTAssertTrue(host.canUpdate)
     }
 
+    func testProjectPermissionConsent() async throws {
+        let f = folder(try dir("project")), project = id()
+        Stub.reset { method,_,body in
+            if method == "PUT" {
+                XCTAssertEqual(body["expectedRevision"] as? Int,3)
+                XCTAssertEqual(body["policy"] as? String,"deny")
+            }
+            return (200,["projects":[["name":"Demo","projectId":project,"revision":3,"policy":method == "GET" ? "ask" : "deny"] as Frame]])
+        }
+        let (host,_) = try await makeHost([f])
+        let list = try await host.projects(f)
+        let row = try XCTUnwrap(list.first)
+        XCTAssertEqual(row.policy,.ask)
+        let (other,_) = try await makeHost([f])
+        do { _ = try await other.setProject(row,policy:.allow); XCTFail("stale account") } catch { }
+        try FileManager.default.moveItem(atPath:f.path,toPath:f.path + "-moved")
+        _ = try dir("project")
+        do { _ = try await host.setProject(row,policy:.allow); XCTFail("folder changed") } catch { }
+        let changed = try await host.setProject(row,policy:.deny)
+        XCTAssertEqual(changed.first?.policy,.deny)
+        XCTAssertEqual(Stub.calls.filter { $0.0 == "PUT" }.count,1)
+    }
+
     // MARK: helpers
 
     func dir(_ name: String) throws -> String {
