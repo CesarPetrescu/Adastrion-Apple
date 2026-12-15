@@ -10,6 +10,14 @@ import CoreFoundation
 final class Session {
     /// meta.json's format: a newer one (or one this version cannot decode) is set aside, never guessed at.
     static let format = 1
+    struct Helper: Codable, Equatable {
+        let leadChatId: String
+        let kind: String
+        var arguments: [String] {
+            kind == "work" ? ["--exclude-tools", "computer_use"] : ["--tools", "read,grep,find,ls"]
+        }
+    }
+    var tree: String { meta.helper?.leadChatId ?? chatId }
     struct Meta: Codable {
         /// nil in files of the first version, which this one reads as 1.
         var format: Int? = Session.format
@@ -22,6 +30,7 @@ final class Session {
         var worktree: Worktree?
         /// Started for an Atlas task: only such a session takes Atlas's answers.
         var atlas = false
+        var helper: Helper?
         /// The sign-in the session belongs to: another server or device never lists or resumes it.
         var server: String
         var deviceId: String
@@ -179,7 +188,7 @@ final class Session {
                         "questions": Array(questions.keys.prefix(256)), "lastSeq": seq[generation] ?? 0,
                         "replica": ["offset": meta.replica.offset, "sha256": meta.replica.sha256],
                         "commands": commands, "folder": ["workspaceId": meta.workspaceId, "mode": meta.mode, "held": running]]
-        if let model = config["model"] as? String { h["coreSettings"] = ["model": model] }
+        h["coreSettings"] = coreSettings
         return h
     }
 
@@ -225,6 +234,60 @@ final class Session {
         meta.replica = next
         try? save()
         if progressed { replicate() }
+    }
+
+    var coreSettings: Frame {
+        ["model": config["model"] as? String ?? "SmartModel", "thinking": config["thinking"] as? String ?? "off",
+         "ultra": config["ultra"] as? Bool == true]
+    }
+
+    private var changing = false
+    func settings(_ p: Frame, _ done: @escaping (Result<Frame,HostError>) -> Void) {
+        let levels = ["off","minimal","low","medium","high","xhigh","max"]
+        guard p["model"] == nil || (p["model"] as? String)?.range(of: #"^[A-Za-z0-9._:/-]{1,128}$"#, options: .regularExpression) != nil,
+              p["thinking"] == nil || levels.contains(p["thinking"] as? String ?? ""),
+              p["ultra"] == nil || Self.boolean(p["ultra"]) != nil else {
+            return done(.failure(HostError("bad_request", "Invalid model, thinking level or Ultra setting.")))
+        }
+        guard !changing, !starting else { return done(.failure(HostError("workspace_busy", "Pi is changing configuration."))) }
+        changing = true
+        let originalEngine = engine
+        var changes = p.filter { ["model","thinking","ultra"].contains($0.key) }
+        var commands: [Frame] = []
+        if ready {
+            if let m = p["model"] { commands.append(["type":"set_model", "provider":"adastrion", "modelId":m]) }
+            if let t = p["thinking"] { commands.append(["type":"set_thinking_level","level":t]) }
+            if !commands.isEmpty { commands.append(["type":"get_state"]) }
+        }
+        func apply() {
+            if !commands.isEmpty {
+                let cmd = commands.removeFirst()
+                call(cmd, timeout: 15) { [self] answer in
+                    guard engine == originalEngine, answer["success"] as? Bool == true else {
+                        changing = false
+                        return done(.failure(HostError("engine_error", "Pi could not apply the requested settings.")))
+                    }
+                    if cmd["type"] as? String == "get_state", let state = answer["data"] as? Frame {
+                        if let level = state["thinkingLevel"] as? String, levels.contains(level) { changes["thinking"] = level }
+                        if let model = (state["model"] as? Frame)?["id"] as? String { changes["model"] = model }
+                    }
+                    apply()
+                }
+                return
+            }
+            changing = false
+            let old = meta.config
+            do {
+                meta.config = try JSONSerialization.data(withJSONObject: config.merging(changes) { $1 })
+                try save()
+                note(coreSettings.merging(["type":"settings_changed","by":"core"]) { $1 })
+                done(.success(coreSettings))
+            } catch {
+                meta.config = old
+                done(.failure(HostError("state_unwritable", "Could not save session settings.")))
+            }
+        }
+        apply()
     }
 
     // MARK: Core's prompts
@@ -312,6 +375,12 @@ final class Session {
 
     /// Why this session may not work now (its folder's grants or identity, or its own folder's), else nil.
     private func refusal(atlas: Bool = false) -> HostError? {
+        if let helper = meta.helper {
+            guard let lead = host.sessions[helper.leadChatId], lead.meta.helper == nil, !lead.meta.atlas,
+                  lead.meta.workspaceId == meta.workspaceId, lead.meta.cwdId == meta.cwdId, lead.meta.mode == "direct" else {
+                return HostError("forbidden", "The helper no longer has a lead in this folder.")
+            }
+        }
         if let e = host.allowed(meta.workspaceId, atlas: atlas) { return e }
         do { try Folders.verify(meta.cwd, id: meta.cwdId) } catch { return error as? HostError }
         return nil
@@ -405,6 +474,7 @@ final class Session {
             let c = config
             p.arguments = [runtime.entry.path, "--session", sessionFile.path, "--model", "adastrion/\(c["model"] as? String ?? "SmartModel")",
                            "--thinking", c["thinking"] as? String ?? "off", "--no-approve", "--no-extensions", "-e", ext.path]
+            if let helper = meta.helper { p.arguments = (p.arguments ?? []) + helper.arguments }
             p.currentDirectoryURL = URL(fileURLWithPath: meta.cwd)
             p.environment = environment(agent)
             let stdin = Pipe(), output = Pipe(), errors = Pipe()

@@ -52,6 +52,49 @@ final class HardeningTests: XCTestCase {
         }
     }
 
+    func testHelperScopeAndTools() async throws {
+        let f = folder(try dir("project")), lead = id(), child = id()
+        try saveMeta(Session.Meta(chatId:lead, workspaceId:f.id, cwd:f.path, cwdId:f.canonicalId,server:server,deviceId:"dev-1"))
+        Stub.reset(workspaces([["id":f.id,"appControl":true,"atlasDelegation":true]]))
+        let (host,sent) = try await makeHost([f])
+        func start(_ request:String, chat:String, parent:String, kind:String, workspace:String) {
+            host.queue.sync {
+                host.handle(["type":"rpc.req","id":request,"method":"session/start","chatId":chat,
+                             "params":["workspaceId":workspace,"helper":["leadChatId":parent,"kind":kind]]])
+            }
+        }
+        start("read",chat:child,parent:lead,kind:"look",workspace:f.id)
+        await until("helper started") { sent.first { $0["id"] as? String == "read" } != nil }
+        XCTAssertEqual(sent.first { $0["id"] as? String == "read" }?["ok"] as? Bool, true)
+        XCTAssertEqual(host.queue.sync { host.sessions[child]?.meta.helper?.arguments },["--tools","read,grep,find,ls"])
+        XCTAssertEqual(host.queue.sync { host.sessions[child]?.tree },lead)
+        start("nested",chat:id(),parent:child,kind:"work",workspace:f.id)
+        start("other",chat:id(),parent:lead,kind:"work",workspace:id())
+        start("upgrade",chat:child,parent:lead,kind:"work",workspace:f.id)
+        for key in ["nested","other","upgrade"] {
+            XCTAssertEqual(sent.first { $0["id"] as? String == key }?["ok"] as? Bool, false)
+        }
+    }
+
+    func testSessionSettingsValidationAndPersistence() async throws {
+        let f = folder(try dir("project")), chat = id()
+        try saveMeta(Session.Meta(chatId:chat,workspaceId:f.id,cwd:f.path,cwdId:f.canonicalId,server:server,deviceId:"dev-1"))
+        let (host,sent) = try await makeHost([f])
+        host.queue.sync {
+            for (request, level) in [("valid","high"), ("bad","wild")] {
+                host.handle(["type":"rpc.req","method":"session/settings","id":request,
+                             "params":["chatId":chat,"model":"test/model","thinking":level,"ultra":true,"apiKey":"ignored"]])
+            }
+        }
+        XCTAssertEqual(sent.first { $0["id"] as? String == "valid" }?["ok"] as? Bool,true)
+        XCTAssertEqual(sent.first { $0["id"] as? String == "bad" }?["ok"] as? Bool,false)
+        let (again,_) = try await makeHost([f])
+        let cfg = try XCTUnwrap(again.queue.sync { again.sessions[chat]?.config })
+        XCTAssertEqual(cfg["thinking"] as? String,"high")
+        XCTAssertEqual(cfg["ultra"] as? Bool,true)
+        XCTAssertNil(cfg["apiKey"])
+    }
+
     // MARK: helpers
 
     func dir(_ name: String) throws -> String {

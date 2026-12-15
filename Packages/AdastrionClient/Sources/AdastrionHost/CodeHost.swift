@@ -31,7 +31,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Capabilities this host declares: Core sends only what they cover.
-    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach"]
+    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation", "atlas.takeover", "atlas.answers", "atlas.reach", "session.helpers", "session.settings"]
 
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
@@ -290,6 +290,12 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
             }
         }
         switch method {
+        case "session/settings":
+            guard let chat = params["chatId"] as? String, let s = sessions[chat] else {
+                return reply(.failure(HostError("unknown_session", "No such session here.")))
+            }
+            if let e = allowed(s.meta.workspaceId) { return reply(.failure(e)) }
+            s.settings(params, reply)
         case "session/start": startSession(f["chatId"] as? String ?? "", params, reply)
         case "files/get", "files/diff", "files/changes", "files/export", "files/export-read",
              "files/import", "files/import-write", "files/import-commit", "files/import-cancel":
@@ -309,16 +315,25 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         let mode = p["mode"] as? String ?? "direct"
         let base = p["base"] as? String
         guard ["direct", "worktree"].contains(mode), mode == "worktree" || base == nil else { return reply(.failure(HostError("bad_request", "mode is direct or worktree; a base is for worktrees."))) }
-        if p["helper"] != nil { return reply(.failure(HostError("bad_request", "This host does not run Ultra helpers yet."))) }
+        let helper: Session.Helper?
+        if let raw = p["helper"] {
+            guard let h = raw as? Frame, let leadId = h["leadChatId"] as? String, let kind = h["kind"] as? String,
+                  kind == "look" || kind == "work", chatId != leadId, mode == "direct", p["atlas"] as? Bool != true,
+                  let lead = sessions[leadId], !lead.meta.atlas, lead.meta.helper == nil, lead.meta.mode == "direct",
+                  lead.meta.workspaceId == workspaceId, lead.meta.cwdId == folder(workspaceId)?.canonicalId else {
+                return reply(.failure(HostError("bad_request", "A helper needs a direct lead in the same folder.")))
+            }
+            helper = .init(leadChatId: leadId, kind: kind)
+        } else { helper = nil }
         let atlas = p["atlas"] as? Bool == true
-        let target = "\(workspaceId)/\(mode)/\(base ?? "")/\(atlas)"
+        let target = "\(workspaceId)/\(mode)/\(base ?? "")/\(atlas)/\(helper?.leadChatId ?? "")/\(helper?.kind ?? "")"
         if let pending = starting[chatId] {
             guard pending.target == target else { return reply(.failure(HostError("session_exists", "This chat is being started for another folder."))) }
             starting[chatId]?.replies.append(reply)
             return
         }
         if let s = sessions[chatId] {
-            guard s.meta.workspaceId == workspaceId, s.meta.mode == mode else { return reply(.failure(HostError("session_exists", "This chat already has another session on this computer."))) }
+            guard s.meta.workspaceId == workspaceId, s.meta.mode == mode, s.meta.helper == helper, s.meta.atlas == atlas else { return reply(.failure(HostError("session_exists", "This chat already has another session on this computer."))) }
             if let e = allowed(workspaceId, atlas: atlas) { return reply(.failure(e)) }
             return reply(.success(result(s)))
         }
@@ -353,6 +368,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
                     meta.mode = mode
                     meta.worktree = w.map { .init(path: $0.path, branch: $0.branch, base: $0.base) }
                     meta.atlas = atlas
+                    meta.helper = helper
                     meta.startTree = tree
                     meta.config = config.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
                     do {
@@ -636,7 +652,8 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
             let denial = queue.sync { () -> HostError? in
                 let s = entry.session
                 guard sessions[chatId] === s, s.generation == generation else { return HostError("stale_generation", "Session ended.") }
-                return allowed(s.meta.workspaceId, atlas: role != "human" && role != "agent")
+                let member = s.meta.helper.map { sessions[$0.leadChatId]?.meta.atlas == false } ?? false
+                return allowed(s.meta.workspaceId, atlas: role != "human" && role != "agent" && !member)
             }
             if let denial { return reply.json(200, ["allowed": false, "reason": denial.message]) }
         }
