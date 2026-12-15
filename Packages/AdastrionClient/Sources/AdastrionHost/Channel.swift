@@ -27,6 +27,7 @@ final class Channel {
     private(set) var agreed: Set<String> = []
     private var task: URLSessionWebSocketTask?
     private var epoch = 0
+    private var reader = FrameReader()
     private var attempt = 0
     private var onlineSince: Date?
     private var renewTimer: DispatchSourceTimer?
@@ -85,6 +86,7 @@ final class Channel {
         task.maximumMessageSize = 2 * 1024 * 1024
         self.task = task
         sent = 0; handled = 0; held = []; agreed = []
+        reader = FrameReader()
         task.resume()
         let env: Frame = ["os": CoreLink.environmentKind, "kind": CoreLink.environmentKind,
                           "hostLabel": String(ProcessInfo.processInfo.hostName.prefix(256))]
@@ -105,19 +107,37 @@ final class Channel {
                 switch result {
                 case .failure(let error): self.lost(mine, code: task.closeCode.rawValue, error: error)
                 case .success(let message):
-                    var text = ""
-                    if case .string(let s) = message { text = s } else if case .data(let d) = message { text = String(decoding: d, as: UTF8.self) }
-                    self.take(text, mine)
+                    switch message {
+                    case .string(let text): self.take(Data(text.utf8), mine)
+                    case .data(let data): self.take(data, mine)
+                    @unknown default: self.close(1008, "unknown message type")
+                    }
                     if mine == self.epoch { self.receive(task, mine) }
                 }
             }
         }
     }
 
-    private func take(_ text: String, _ mine: Int) {
+    private func take(_ data: Data, _ mine: Int) {
         let frame: Frame
-        do { frame = try Wire.decode(text, negotiated: state == .online ? Wire.protocolVersion : nil) }
-        catch { return close(1008, "protocol error") }
+        do {
+            #if os(Linux)
+            let partial = true
+            #else
+            let partial = false
+            #endif
+            guard let got = try reader.accept(data, negotiated: state == .online ? Wire.protocolVersion : nil, partial: partial) else {
+                if reader.pieces == 1 {
+                    let token = reader.token
+                    queue.asyncAfter(deadline: .now() + 30) { [weak self] in
+                        guard let self, epoch == mine, reader.token == token, reader.pieces > 0 else { return }
+                        close(1008, "incomplete frame")
+                    }
+                }
+                return
+            }
+            frame = got
+        } catch { return close(1008, "protocol error") }
         switch frame["type"] as? String {
         case "hello.ack":
             agreed = Set(frame["capabilities"] as? [String] ?? [])

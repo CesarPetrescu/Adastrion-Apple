@@ -5,6 +5,23 @@ import XCTest
 /// Fixtures come from Core's own encoder (encodeFrame, commandFrames) and Node's Ed25519; the outgoing frames below
 /// were checked with Core's decodeFrame as companion frames.
 final class FrameTests: XCTestCase {
+    func testSplitFileFrame() throws {
+        var reader = FrameReader()
+        let content = Data(repeating:123,count:131072).base64EncodedString()
+        let frame:Frame = ["type":"rpc.req","method":"files/import-write","params":["data":content]]
+        let raw = Data(try Wire.encode(frame,negotiated:Wire.protocolVersion).utf8)
+        var found:Frame?
+        for start in stride(from:0,to:raw.count,by:16374) {
+            found = try reader.accept(raw[start..<min(start+16374,raw.count)],negotiated:1,partial:true)
+        }
+        XCTAssertEqual((found?["params"] as? Frame)?["data"] as? String,content)
+        XCTAssertEqual(reader.pieces,0)
+        XCTAssertThrowsError(try reader.accept(raw.prefix(100),negotiated:1,partial:false))
+        reader = FrameReader()
+        XCTAssertNil(try reader.accept(raw.prefix(100),negotiated:1,partial:true))
+        XCTAssertThrowsError(try reader.accept(Data(repeating:1,count:Wire.maxFrameBytes),negotiated:1,partial:true))
+    }
+
     let chat = "0f4b6a6e-0000-4000-8000-000000000002"
 
     /// Node signs deterministically; CryptoKit on Apple platforms randomizes Ed25519 signatures, so the check is that

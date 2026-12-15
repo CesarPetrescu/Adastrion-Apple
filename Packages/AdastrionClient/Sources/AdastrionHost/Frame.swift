@@ -59,3 +59,31 @@ public enum Wire {
         }
     }
 }
+
+/// FoundationNetworking on Linux may deliver a large WebSocket JSON message in curl-sized parts.
+/// Keep bytes until a single complete envelope decodes. Apple platforms require one complete message.
+struct FrameReader {
+    private var bytes = Data()
+    private(set) var pieces = 0
+    private(set) var token = 0
+
+    mutating func accept(_ data:Data, negotiated:Int?, partial:Bool) throws -> Frame? {
+        guard !data.isEmpty, data.count <= Wire.maxFrameBytes - bytes.count, pieces < 512 else {
+            throw Wire.Refused(reason:"frame_too_large")
+        }
+        bytes.append(data)
+        pieces += 1
+        let buffered = partial && bytes.first == 123 && bytes.count < Wire.maxFrameBytes
+        if buffered && bytes.last != 125 { return nil }
+        guard let text = String(data:bytes,encoding:.utf8) else { throw Wire.Refused(reason:"bad_json") }
+        do {
+            let frame = try Wire.decode(text,negotiated:negotiated)
+            bytes = Data()
+            pieces = 0
+            token += 1
+            return frame
+        } catch let failure as Wire.Refused where buffered && failure.reason == "bad_json" {
+            return nil
+        }
+    }
+}
