@@ -1,8 +1,8 @@
-# Adastrion Code for iPhone and Mac
+# Adastrion Code for iPhone, Mac and Apple Watch
 
 [![Apple clients](https://github.com/CesarPetrescu/Adastrion-Apple/actions/workflows/apple.yml/badge.svg)](https://github.com/CesarPetrescu/Adastrion-Apple/actions/workflows/apple.yml)
 
-A native SwiftUI client for Adastrion chats, projects and remote Code sessions on iPhone and Mac. Version 0.3 is a personal test build. Sign in to a compatible server or register if the server allows it.
+A native SwiftUI client for Adastrion chats, projects and remote Code sessions on iPhone and Mac. Version 0.5 is a personal test build. A standalone watchOS client supports short interactions on a paired account. Sign in to a compatible server or register if the server allows it.
 
 ## Try it
 
@@ -10,7 +10,7 @@ A native SwiftUI client for Adastrion chats, projects and remote Code sessions o
 2. Open a project or choose **New chat**. Pick Chat or Agent, a model and a reasoning level. Use **+** for photos or documents. The iPhone also supports **Take photo**. Review the attachment before sending. A project conversation and its files may be visible to project members.
 3. Use **Computers** to see registered computers and folders. Starting Pi or taking control requires an updated server and companion, an online computer and App control for the folder. Older versions provide viewing only. Use **Files and changes** for remote review. Code prompts support images only.
 
-The Mac client works with a connected Windows or Linux computer. It cannot yet register a Mac folder or run a local Pi agent. Remote commands run with the computer user's access. Use a disposable repository for initial tests.
+The Mac app can also host Pi. Open **This Mac**, approve the local computer, add a folder, and enable App control for that folder. Atlas delegation is a separate choice. Remote commands run with the computer user's access. Use a disposable repository for initial tests. See [running a Mac host](docs/MAC-HOST.md).
 
 For an offline walkthrough, choose **Explore offline demo**. Open **Fix route distance**, collapse the sample patch and tap **Suggest a test**. The fictional Trail Notes workspace is isolated from live accounts and resets on leaving the demo.
 
@@ -26,18 +26,21 @@ For an offline walkthrough, choose **Explore offline demo**. Open **Fix route di
 | Chat actions | Search loaded messages, share a link, inspect workers and their checks, set or pause a goal, regenerate an eligible reply or request a file transfer. |
 | Tools | Open the server’s own editors, research, permissions, approvals, schedule management, connectors and administrative settings where available. |
 
-**Native and web features.** Group messages refresh while the conversation is open. The server handles advanced group threads, agent approvals, rich interactive visuals, browser and editor views, continuous project work and some settings in a signed-in web panel. The panel displays the server host and uses a temporary website data store. External sign-in flows may require a separate browser. Features depend on account permissions and server configuration.
+**Workspaces.** The app renders Markdown blocks, including tables, lists and code, and supports charts from compatible workspace files. In an eligible Agent chat, open a sandbox browser, request control, then tap, type, scroll or change tabs. Release control when finished. Browser input stays in the server browser. The editor and preview run in embedded web views. Tool availability depends on the account and server.
 
-**Notifications and links.** Chat banners work while connected. This build has no background push service. To receive alerts while the app is closed, configure email notifications on a server that supports them. Paste a same-server HTTPS conversation link under **Open link**. The custom scheme also accepts links such as `adastrion-code://example.invalid/new?q=Review%20notes` for the signed-in host. A draft requires review before creation and sending. Keep sensitive content out of links.
+**Apple Watch.** Open the standalone watch app, then use **Tools → Smartwatch** on the phone or Mac to check its code. Verify the watch and account before approving. The watch uses a limited session. It can read and send messages, stop work, answer questions, review small project requests and show computer and Atlas updates. Review device transfers and complex decisions on the phone. Remove unused watches in the same settings screen.
+
+**Notifications and links.** The personal build supports in-app alerts and optional background checks. iOS controls when checks run. For push alerts through Safari, add the site to your Home Screen, open the saved site and enable notifications there. These alerts open the web app. Paste same-server HTTPS conversation links in **Open link** or use the custom scheme, for example `adastrion-code://example.invalid/new?q=Review%20notes`. Review the draft before sending. Keep sensitive content out of links. Native push and HTTPS app links require a provisioned build and server configuration. See [signing and updates](docs/SIGNING.md).
 
 ## Build and test
 
-Open [AdastrionCode.xcodeproj](AdastrionCode.xcodeproj) in Xcode and choose the shared **AdastrionCode** scheme. Select an iPhone simulator or My Mac. Deployment targets are iOS 17 and macOS 14. The app uses Apple's frameworks and a local Swift package. The demo requires no service credentials.
+Open [AdastrionCode.xcodeproj](AdastrionCode.xcodeproj) in Xcode and choose the shared **AdastrionCode** scheme. Select an iPhone simulator or My Mac. Deployment targets are iOS 17, macOS 14 and watchOS 10. The watch uses its own project under `Watch/`. The app uses Apple's frameworks and a local Swift package. The demo requires no service credentials.
 
 The shared logic can be tested independently with Swift 5.9 or later.
 
 ```sh
 swift test --package-path Packages/AdastrionClient
+swift test --package-path Watch
 ```
 
 With Xcode, the iOS simulator runtime, Python 3 and an Apple silicon Mac, run the same checks as CI.
@@ -47,6 +50,7 @@ bash scripts/build.sh iphone
 bash scripts/test.sh iphone
 bash scripts/build.sh mac
 bash scripts/test.sh mac
+bash scripts/watch.sh
 ```
 
 ## Test builds
@@ -55,6 +59,7 @@ Open a successful [main workflow run](https://github.com/CesarPetrescu/Adastrion
 
 - **iPhone** — The unsigned IPA contains a physical-device build. Installing it requires local signing. A simulator build cannot be installed on a phone. See [personal testing](docs/TESTING.md).
 - **Mac** — The ZIP contains an ad hoc signed universal app for Intel and Apple silicon Macs without notarization. For local development, build from source in Xcode. macOS may block the downloaded package.
+- **Watch** — The watchOS ZIP contains an unsigned standalone app for development. It needs its own signing and installation.
 - **UI evidence** — The UI tests capture synthetic sign-in, project, Team, file, chat and Code screens. No live account is used in CI.
 
 ## License and contributions

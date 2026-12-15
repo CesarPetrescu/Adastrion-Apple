@@ -17,7 +17,7 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 | --- | --- |
 | Sign-in | Device code grant with a fresh Ed25519 installation key and signed polls. Approved by the account in a browser, then accepted at this Mac (account shown, disclosure, "yes", device name). A sign-in not accepted yet is kept apart from the accepted one and replaces it only when accepted. Unaccepted credentials do no remote work, and the next launch or login revokes them. Refresh, revoke and rename are supported. |
 | Channel | Authenticated WebSocket with a signed upgrade. Covers hello, capabilities, `auth.renew` before expiry, ping, the replication flow window, close codes (revoked, replaced, update required, disabled) and backoff with jitter. |
-| Capabilities | `replication`, `control`, `controller.apple`, `files`, `sessions.start`, `sessions.start.config`, `atlas.delegation`. |
+| Capabilities | `replication`, `control`, `controller.apple`, `files`, `sessions.start`, `sessions.start.config`, `file-transfers`, `parallel`, `session.helpers`, `folders.hold`, `session.settings`, `atlas.delegation`, `atlas.takeover`, `atlas.answers`, `atlas.reach`, `update.hold`, `update.status`. |
 | Folders | Register, forget, and two default-off grants (App control, Atlas delegation). A grant is turned on only after a local confirmation and is turned off locally first. |
 | Sessions | Start (a repeat for the same chat and target gets the same session; a worktree keeps the folder's place in the repository), resume after reconnects (cursor and replica), prompts with both receipts, Pi's events, questions and answers, stop, controller and reconfigure. Frames for another generation or an older controller are refused or ignored. |
 | Files | Folder listing, file view (2 MiB), changes and per-file diff against the tree at session start. Paths stay inside the folder: absolute paths, `..` and symlinks out are refused, and files are opened without following a link. |
@@ -62,16 +62,23 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
   - a Pi that ended, followed at once by a new prompt: the next Pi is not hit by the old one's cleanup;
   - the host's exit (SIGTERM) leaves no Pi process behind.
 
-## Not done yet
+## Working across sessions
 
-- File transfers and project-data grants
-- Ultra helpers (`session.helpers`), `parallel`, `session.settings`, folder holds, and `atlas.takeover`, `atlas.answers` and `atlas.reach`
-- Update status and holds (the host reports nothing to update)
-- Question re-announce frames: open questions are not listed again after a reconnect
-- Diff paging, old and new file sizes, and change attribution (every change reports `uncertain`)
+In **This Mac → Folders**, open **Project data permissions** to choose Ask, Allow or Block for each project. A change includes the revision shown when you opened the screen. Reload if someone else changed it first. Allow applies only to the same folder and sign-in. Blocking future work leaves earlier copies on disk.
+
+File handoffs use 128 KiB chunks, a 1 GiB limit and SHA-256 verification. A retry can resume at the confirmed offset. Publishing a file leaves a different existing file untouched. Hidden paths and links are refused. Staging data stays in the host's private folder. Old content is reclaimed when new space is reserved after eight days.
+
+Computer slots count each active session. Direct Ultra helpers join their lead's folder slot but use their own computer slots. A look-only helper has read, grep, find and ls. A work helper can edit files. A temporary folder hold prevents another group from taking a slot between turns. A busy response lets the server retry a prompt without admitting it twice.
+
+Atlas needs both folder grants. You must personally answer questions and confirm recovery in sessions you started. A reconnect re-announces outstanding questions. File review pages large diffs, reports file sizes and distinguishes observed edits from mixed or uncertain changes. Changes made through arbitrary shell tools can remain uncertain.
+
+Signed distributions can use Sparkle. The server may pause installation and the app postpones relaunch during active work. See [signing and updates](SIGNING.md).
+
+## Packaging and setup limits
+
 - A moved folder keeps its old path. To fix it, forget the folder and add it again.
 - Search tools (rg, fd) are not bundled, so Pi uses what is on `PATH`.
-- Notarization and a signed release. Start at login uses `SMAppService.mainApp`.
+- The CI archive has an ad hoc signature. Start at login uses `SMAppService.mainApp`.
 
 ## Known limits
 
@@ -83,6 +90,6 @@ On Linux the command is the whole host: `adastrion-host login <server>`, `folder
 - **Process identity at signal time.** A PID reused between a sweep's look and its SIGKILL can hit another of your processes; the marker is not checked again just before the signal.
 - **Fallback sweep and late aborts.** The 5-second fallback sweep of a stop can outlast the stop's final sweep and reach a tool of the next run in the same Pi. After a preflight over 30 seconds, the late abort is not awaited before the next prompt is delivered.
 - **Answered questions.** The cache of answered questions is in memory only, and an answer is looked up by question id before its generation is checked.
-- **Retried starts.** A retry of a start that already finished does not compare the base or Atlas flag, read Core again or check that the saved worktree is still there.
+- **Retried starts.** A retry of a start that already finished does not compare the base, read Core again or check that the saved worktree is still there.
 - **Older runtime installs.** An install from before staging that kept its Node binary or Pi entry and package version is not repaired.
 - **Interrupted acceptance.** A host stopped between saving an accepted sign-in and clearing the one in progress can revoke the accepted device at the next start; the two identities are not compared first.
