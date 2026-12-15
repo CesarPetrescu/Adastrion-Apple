@@ -32,7 +32,7 @@ struct WatchSettings: View {
             } else {
                 Section("Add a watch") {
                     TextField("Eight-letter watch code",text:$input).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                    Button("Check code") { lookup() }.disabled(input.isEmpty)
+                    Button("Check code") { lookup() }.disabled(input.isEmpty).accessibilityIdentifier("watch-check-code")
                 }
             }
             Section("Signed-in watches") {

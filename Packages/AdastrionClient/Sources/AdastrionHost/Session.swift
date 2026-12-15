@@ -31,6 +31,7 @@ final class Session {
         /// Started for an Atlas task: only such a session takes Atlas's answers.
         var atlas = false
         var helper: Helper?
+        var edits: EditHistory?
         /// The sign-in the session belongs to: another server or device never lists or resumes it.
         var server: String
         var deviceId: String
@@ -676,6 +677,27 @@ final class Session {
         "command_received", "question_resolved", "stop_requested", "stop_result", "recovery", "recovery_confirmed", "folder_held",
         "folder_released", "settings_changed", "controller_changed", "boot_resumed"]
 
+    private var writes: [String:(path:String,before:String)] = [:]
+    private func writing(_ event:Frame, finished:Bool) {
+        guard let id = event["toolCallId"] as? String else { return }
+        if finished {
+            guard let edit = writes.removeValue(forKey:id), event["isError"] as? Bool != true,
+                  let hash = EditHistory.fingerprint(edit.path,cwd:meta.cwd,chat:chatId) else { return }
+            if meta.edits == nil { meta.edits = EditHistory() }
+            meta.edits?.record(edit.path,before:edit.before,after:hash)
+            try? save()
+            return
+        }
+        guard let name = event["toolName"] as? String else { return }
+        if ["bash","powershell"].contains(name) {
+            if meta.edits == nil { meta.edits = EditHistory() }
+            meta.edits?.opaque.insert(name)
+        }
+        guard ["edit","write"].contains(name), let args = event["args"] as? Frame,
+              let path = (args["path"] ?? args["file_path"]) as? String else { return }
+        let rel = Folders.below(path,meta.cwd) ?? path
+        if let fingerprint = EditHistory.fingerprint(rel,cwd:meta.cwd,chat:chatId) { writes[id] = (rel,fingerprint) }
+    }
     private func event(_ type: String, _ record: Frame) {
         if Self.facts.contains(type) { return }
         switch type {
@@ -686,6 +708,8 @@ final class Session {
                 questions[id] = (record, generation)
                 host.changed()
             }
+        case "tool_execution_start": writing(record,finished:false)
+        case "tool_execution_end": writing(record,finished:true)
         case "message_end": watchMarker(record)
         default: break
         }

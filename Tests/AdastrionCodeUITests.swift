@@ -141,7 +141,22 @@ final class AdastrionCodeUITests: XCTestCase {
 
     @MainActor func testTeam() { checkScreen("team", "team-add", "Team") }
     @MainActor func testFiles() { checkScreen("files", "export-doc", "My files") }
-    @MainActor func testTools() { checkScreen("tools", "tools-research", "Tools") }
+    @MainActor func testTools() {
+        let app = checkScreen("tools", "tools-research", "Tools")
+        #if os(iOS)
+        let watch = app.descendants(matching:.any)["tools-watch"].firstMatch
+        if !watch.isHittable { app.swipeUp() }
+        XCTAssertTrue(watch.waitForExistence(timeout:8))
+        watch.tap()
+        let check = app.buttons["watch-check-code"]
+        XCTAssertTrue(check.waitForExistence(timeout:10))
+        XCTAssertFalse(check.isEnabled)
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Watch pairing"
+        shot.lifetime = .keepAlways
+        add(shot)
+        #endif
+    }
     @MainActor func testInvitations() {
         let app = checkScreen("projects", "invitation-accept", "Invitations")
         #if os(iOS)

@@ -57,6 +57,38 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(Git.text(["status", "--porcelain"], cwd: dir.path), "?? a.txt\n?? b.txt".components(separatedBy: "\n").joined(separator: "\n"))
     }
 
+    func testDiffPagingAndAttribution() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        _ = try HostPaths.directory(dir)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let cwd = try XCTUnwrap(Folders.realPath(dir.path))
+        guard Git.run(["init","-q"],cwd:cwd).status == 0 else { throw XCTSkip("Git unavailable") }
+        let url = dir.appendingPathComponent("notes.txt")
+        let old = Data("before\n".utf8), new = Data(String(repeating:"long line here\n",count:11000).utf8)
+        try old.write(to:url)
+        let start = try XCTUnwrap(Git.snapshot(cwd))
+        try new.write(to:url)
+        var edits = EditHistory()
+        edits.record("notes.txt",before:sha256Hex(old),after:sha256Hex(new))
+        func diff(_ page:Int) throws -> Frame {
+            let response = try CodeHost.answer("files/diff",cwd:cwd,chatId:"chat",start:start,startedAt:Date(),held:false,
+                                               params:["path":"notes.txt","page":page],edits:edits)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with:response.1) as? Frame)
+        }
+        let first = try diff(0), last = try diff(1)
+        XCTAssertEqual(first["oldSize"] as? Int,old.count)
+        XCTAssertEqual(last["newSize"] as? Int,new.count)
+        XCTAssertEqual(last["by"] as? String,"agent")
+        XCTAssertEqual(last["page"] as? Int,1)
+        XCTAssertEqual(first["pages"] as? Int,2)
+        let lines = [first,last].flatMap { $0["hunks"] as? [Frame] ?? [] }.flatMap { $0["lines"] as? [String] ?? [] }
+        XCTAssertEqual(lines.count,11001)
+        XCTAssertThrowsError(try diff(2))
+        try Data([0,2,4]).write(to:url)
+        XCTAssertEqual(try diff(0)["by"] as? String,"mixed")
+        XCTAssertEqual(try diff(0)["binary"] as? Bool,true)
+    }
+
     func testSlimDropsWhatCoreDrops() {
         let update = Session.slim(["type": "message_update", "message": ["role": "assistant"], "assistantMessageEvent": ["type": "text_delta", "delta": "hi", "partial": ["x": 1]]])
         XCTAssertNil(update["message"])

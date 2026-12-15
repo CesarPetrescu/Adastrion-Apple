@@ -147,7 +147,7 @@ struct ToolsView: View {
                 }
             }
             Section("Settings and connections") {
-                NavigationLink { WatchSettings(workspace:workspace) } label: { Label("Smartwatch",systemImage:"applewatch") }
+                NavigationLink { WatchSettings(workspace:workspace) } label: { Label("Smartwatch",systemImage:"applewatch") }.accessibilityIdentifier("tools-watch")
                 ForEach(ServerPage.Preference.allCases,id:\.self) { option in
                     native(option.title,"gearshape") { SettingsScreen(workspace:workspace,tab:option) }.accessibilityIdentifier("settings-"+option.rawValue)
                 }

@@ -178,6 +178,7 @@ extension CodeHost {
     func files(_ method: String, id: String, session: Session, params: Frame, _ reply: @escaping (Result<Frame, HostError>) -> Void) {
         let workspaceId = session.meta.workspaceId, chatId = session.chatId
         let cwd = session.meta.cwd, cwdId = session.meta.cwdId, start = session.meta.startTree, startedAt = session.meta.startedAt, held = session.running
+        let edits = session.meta.edits ?? EditHistory()
         let atlas = params["atlas"] as? Bool == true || session.meta.atlas
         Task.detached { [self] in
             do {
@@ -194,7 +195,7 @@ extension CodeHost {
                         }
                     }
                 } else {
-                    (kind, body, result) = try Self.answer(method, cwd: cwd, chatId: chatId, start: start, startedAt: startedAt, held: held, params: params)
+                    (kind, body, result) = try Self.answer(method, cwd: cwd, chatId: chatId, start: start, startedAt: startedAt, held: held, params: params, edits: edits)
                 }
                 // a slow read (a big diff, a slow disk) answers only if Core still has the grant on afterwards
                 if Date().timeIntervalSince(began) > 1 { try await sync() }
@@ -210,7 +211,7 @@ extension CodeHost {
         }
     }
 
-    static func answer(_ method: String, cwd: String, chatId: String, start: String?, startedAt: Date, held: Bool, params: Frame) throws -> (String, Data, Frame) {
+    static func answer(_ method: String, cwd: String, chatId: String, start: String?, startedAt: Date, held: Bool, params: Frame, edits: EditHistory = EditHistory()) throws -> (String, Data, Frame) {
         let json = { (o: Any) throws -> Data in try JSONSerialization.data(withJSONObject: o) }
         let deny = Folders.deny(for: cwd, chatId: chatId)
         let inside = { try Folders.inside(cwd, params["path"] as? String ?? "", deny: deny) }
@@ -224,35 +225,52 @@ extension CodeHost {
             return ("file", data, ["kind": "file", "path": r.relative, "size": size, "mtime": Int(((attrs[.modificationDate] as? Date) ?? Date()).timeIntervalSince1970 * 1000),
                                    "binary": data.prefix(8000).contains(0), "truncated": size > data.count, "linked": links > 1])
         case "files/diff":
-            let rel = try inside().relative
+            let item = try inside()
+            let rel = item.relative
+            let page = params["page"] as? Int ?? 0
+            guard !rel.isEmpty, page >= 0 else { throw HostError("bad_request","Name a file and a valid page.") }
             var out: Frame = ["path": rel, "page": 0, "pages": 1, "baseline": "none", "change": NSNull(), "by": NSNull(), "binary": false,
                               "tooLarge": false, "linked": false, "oldSize": NSNull(), "newSize": NSNull(), "cut": 0, "hunks": [Frame]()]
+            if item.exists {
+                let (_,size,links) = try read(item.path,again:inside)
+                out["newSize"] = size
+                out["linked"] = links > 1
+                if size > 8 * 1024 * 1024 { out["tooLarge"] = true }
+            }
             if let start, let now = Git.snapshot(cwd) {
                 out["baseline"] = "start"
-                // literal pathspecs: a name with * or : is that file, nothing else
+                if let size = Git.text(["cat-file","-s",start + ":./" + rel],cwd:cwd).flatMap(Int.init) {
+                    out["oldSize"] = size
+                    if size > 8 * 1024 * 1024 { out["tooLarge"] = true }
+                }
                 let status = Git.text(["--literal-pathspecs", "diff", "--name-status", "--no-renames", "--relative", start, now, "--", rel], cwd: cwd) ?? ""
                 out["change"] = Self.change(status.first).map { $0 as Any } ?? NSNull()
-                if out["change"] is String { out["by"] = "uncertain" }
-                let diff = Git.run(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", "--relative", start, now, "--", rel], cwd: cwd).out
-                if diff.count > 2 * 1024 * 1024 - 64 * 1024 { out["tooLarge"] = true }
-                else {
-                    let text = String(decoding: diff, as: UTF8.self)
+                if out["change"] is String { out["by"] = edits.author(rel,cwd:cwd,chat:chatId,start:start) }
+                if out["tooLarge"] as? Bool != true {
+                    let diff = Git.run(["--literal-pathspecs","diff","--no-color","--no-ext-diff","--no-textconv","--no-renames","-U3","--relative",start,now,"--",rel],cwd:cwd)
+                    guard diff.status == 0 else { throw HostError("unreadable","Git could not read this change.") }
+                    let text = String(decoding:diff.out,as:UTF8.self)
                     out["binary"] = text.contains("\nBinary files ")
-                    out["hunks"] = Git.hunks(text)
+                    let pages = Git.pages(Git.hunks(text))
+                    out["cut"] = text.split(separator:"\n").filter { $0.count > 16 * 1024 }.count
+                    out["pages"] = pages.count
+                    out["page"] = page
+                    if pages.indices.contains(page) { out["hunks"] = pages[page] }
                 }
             }
+            guard page < (out["pages"] as? Int ?? 1) else { throw HostError("bad_request","No such diff page.") }
             return ("diff", try json(out), [:])
         case "files/changes":
             guard let start, let now = Git.snapshot(cwd) else { return ("diff", try json(["changes": NSNull()]), [:]) }
-            let lines = (Git.text(["diff", "--name-status", "--no-renames", "--relative", start, now], cwd: cwd) ?? "").split(separator: "\n")
-            let files: [Frame] = lines.prefix(20_000).compactMap { line in
-                let parts = line.split(separator: "\t", maxSplits: 1)
-                guard parts.count == 2, let change = Self.change(parts[0].first) else { return nil }
-                return ["path": String(parts[1]), "change": change, "by": "uncertain"]
+            let fields = (Git.text(["diff","-z","--name-status","--no-renames","--relative",start,now],cwd:cwd) ?? "").split(separator:"\0")
+            let files: [Frame] = stride(from:0,to:min(40000,fields.count - 1),by:2).compactMap { i in
+                guard let change = Self.change(fields[i].first) else { return nil }
+                let path = String(fields[i+1])
+                return ["path":path,"change":change,"by":edits.author(path,cwd:cwd,chat:chatId,start:start)]
             }
             let iso = ISO8601DateFormatter()
             let changes: Frame = ["held": held, "startedAt": iso.string(from: startedAt), "head": Git.text(["rev-parse", "HEAD"], cwd: cwd) as Any? ?? NSNull(),
-                                  "indexTree": start, "complete": true, "files": files, "more": lines.count > 20_000, "opaqueTools": [String](), "problems": [String]()]
+                                  "indexTree": start, "complete": true, "files": files, "more": fields.count > 40_000, "opaqueTools": edits.opaque.sorted(), "problems": [String]()]
             return ("diff", try json(["changes": changes]), [:])
         default:
             throw HostError("unknown_method", "Unknown file call.")
