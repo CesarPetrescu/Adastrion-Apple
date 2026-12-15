@@ -74,12 +74,18 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
             if box.targets?.owner != next { try? box.save(targets:[],owner:next) }
         }
         BackgroundAlerts.workspace = workspace
+        #if os(iOS)
+        ApplePush.shared.bind(workspace,next)
+        #endif
     }
 
     /// Sign-out: alerts, taps, the share sheet's list and the account's pending shares and file copies go. Files
     /// opened with no owner stay for the next one to assign. An expired session (`expired`) keeps pending shares on
     /// disk, for this account only: another account's sign-in clears them.
     static func signOut(expired: Bool = false) {
+        #if os(iOS)
+        ApplePush.shared.clear()
+        #endif
         owner = nil
         shared.route = nil
         BackgroundAlerts.workspace = nil
@@ -149,12 +155,27 @@ final class Handoff: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
+        #if os(iOS)
+        if let install = info["installation"] as? String {
+            let data = ["installation":install,"chat":info["chat"] as? String ?? ""]
+            await MainActor.run { self.route = ApplePush.shared.route(data) }
+            return
+        }
+        #endif
         let route = Route(target:info["chat"] as? String ?? "inbox",owner:info["owner"] as? String ?? "")
         await MainActor.run { self.route = route }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner,.list]
+        #if os(iOS)
+        let info = notification.request.content.userInfo
+        if let install = info["installation"] as? String {
+            let chat = info["chat"] as? String ?? ""
+            let valid = await MainActor.run { ApplePush.shared.route(["installation":install,"chat":chat]) != nil }
+            if !valid { return [] }
+        }
+        #endif
+        return [.banner,.list]
     }
 }
 

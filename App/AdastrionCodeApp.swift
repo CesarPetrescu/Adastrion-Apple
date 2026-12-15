@@ -9,6 +9,8 @@ struct AdastrionCodeApp: App {
     private var scheme: ColorScheme? { appearance == "light" ? .light : appearance == "dark" ? .dark : nil }
     #if os(macOS)
     @NSApplicationDelegateAdaptor(ThisMacAppDelegate.self) private var thisMac
+    #else
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushDelegate
     #endif
     init() { UNUserNotificationCenter.current().delegate = Handoff.shared }
     var body: some Scene {

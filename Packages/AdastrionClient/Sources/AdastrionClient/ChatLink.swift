@@ -16,8 +16,8 @@ public enum ChatLink: Equatable, Identifiable {
         guard address.count <= 8_000, var parts = URLComponents(string:address), parts.fragment == nil else { throw invalid }
         if parts.scheme?.lowercased() == "adastrion-code" { parts.scheme = "https" }
         guard let url = parts.url, origin.contains(url), parts.percentEncodedPath == parts.path else { throw invalid }
-        if parts.path.hasPrefix("/c/"), parts.query == nil {
-            let id = String(parts.path.dropFirst(3))
+        if let prefix = ["/c/","/code/sessions/"].first(where:{ parts.path.hasPrefix($0) }), parts.query == nil {
+            let id = String(parts.path.dropFirst(prefix.count))
             guard UUID(uuidString:id) != nil else { throw invalid }
             self = .existing(id.lowercased())
             return

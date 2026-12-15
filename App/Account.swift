@@ -293,8 +293,11 @@ struct AccountView: View {
         }
         .task { await session.restore() }
         .onChange(of: phase) { if phase == .active && session.stalled != nil { Task { await session.restore(again: true) } } }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            if let url = activity.webpageURL, url.scheme?.lowercased() == "https" { incoming = url }
+        }
         .onOpenURL { url in
-            if url.scheme?.lowercased() == "adastrion-code" { incoming = url }
+            if ["adastrion-code","https"].contains(url.scheme?.lowercased() ?? "") { incoming = url }
             else if url.isFileURL { Handoff.shared.open(file:url) }
         }
         .onChange(of: session.address) { registering = false; session.message = nil; password = "" }

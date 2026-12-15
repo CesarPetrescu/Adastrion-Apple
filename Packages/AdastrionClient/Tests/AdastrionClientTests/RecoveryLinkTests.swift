@@ -55,3 +55,14 @@ final class RecoveryLinkTests: XCTestCase {
         XCTAssertTrue(link.online)
     }
 }
+
+extension RecoveryLinkTests {
+    func testUniversalCodeSessionLink() throws {
+        let origin = try Origin("https://example.org")
+        let id = UUID().uuidString.lowercased()
+        XCTAssertEqual(try ChatLink("https://example.org/code/sessions/"+id,origin:origin),.existing(id))
+        for bad in ["https://example.org.attacker.invalid/code/sessions/"+id,"https://example.org/code/sessions/"+id+"?send=1","https://example.org/code/sessions/%2e%2e"] {
+            XCTAssertThrowsError(try ChatLink(bad,origin:origin))
+        }
+    }
+}
