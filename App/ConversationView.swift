@@ -178,7 +178,7 @@ struct ConversationView: View {
                         }
                     }
                     ForEach(posts) { post in
-                        PostView(api:workspace.api,post:post) { choose($0) }
+                        PostView(api:workspace.api,post:post,chatID:chat.id) { choose($0) }
                             .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
                             .id(post.id)
                     }
@@ -347,6 +347,7 @@ private struct QuestionView: View {
 struct PostView: View {
     let api: CoreAPI
     let post: Post
+    var chatID: String? = nil
     var choose: (String) -> Void = { _ in }
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
@@ -369,7 +370,7 @@ struct PostView: View {
                     FormattedText(text:post.text).foregroundStyle(post.failed ? Color.red : Color.primary)
                     ShareLink(item:post.text) { Label("Share",systemImage:"square.and.arrow.up").font(.caption) }
                 }
-                ForEach(post.visuals.indices,id:\.self) { VisualView(spec:post.visuals[$0],choose:choose) }
+                ForEach(post.visuals.indices,id:\.self) { VisualView(spec:post.visuals[$0],choose:choose).environment(\.visualSource,chatID.map { VisualSource(api:api,chat:$0) }) }
             }
         }
     }

@@ -11,6 +11,7 @@ private final class PageSession: NSObject, ObservableObject, WKNavigationDelegat
     @Published var loading = true
     @Published var back = false
     private var origin: Origin?
+    private var tool: WorkspaceTool?
     let web: WKWebView
 
     override init() {
@@ -23,12 +24,13 @@ private final class PageSession: NSObject, ObservableObject, WKNavigationDelegat
         web.allowsBackForwardNavigationGestures = true
     }
 
-    func open(_ page: ServerPage, in workspace: Workspace) async {
+    func open(_ page: ServerPage, in workspace: Workspace, tool:WorkspaceTool? = nil) async {
+        self.tool = tool
         problem = nil
         loading = true
         do {
             let server = workspace.api.origin
-            let url = try page.url(on:server,admin:workspace.account.flag("isAdmin"))
+            let url = try tool?.entry ?? page.url(on:server,admin:workspace.account.flag("isAdmin"))
             let cookie = try workspace.api.webSession()
             origin = server
             await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
@@ -50,7 +52,7 @@ private final class PageSession: NSObject, ObservableObject, WKNavigationDelegat
         if action.targetFrame?.isMainFrame == false {
             // The server's browser/editor previews are sandboxed HTTPS subframes.
             decisionHandler(["https","about","blob"].contains(address.scheme ?? "") ? .allow : .cancel)
-        } else if origin.contains(address) {
+        } else if tool?.permits(address) ?? origin.contains(address) {
             if action.targetFrame == nil {
                 decisionHandler(.cancel)
                 webView.load(action.request)
@@ -92,6 +94,7 @@ private struct PageContent: NSViewRepresentable {
 struct WebPanel: View {
     let workspace: Workspace
     let page: ServerPage
+    var tool: WorkspaceTool? = nil
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session = PageSession()
 
@@ -101,11 +104,11 @@ struct WebPanel: View {
                 Button("Back",systemImage:"chevron.left") { session.web.goBack() }
                     .labelStyle(.iconOnly).disabled(!session.back)
                 Spacer()
-                Label(workspace.api.origin.url.host ?? "Adastrion",systemImage:"lock")
+                Label(tool?.destination.url.host ?? workspace.api.origin.url.host ?? "Adastrion",systemImage:"lock")
                     .font(.caption).lineLimit(1)
                 Spacer()
                 Button("Reload",systemImage:"arrow.clockwise") {
-                    Task { await session.open(page,in:workspace) }
+                    Task { await session.open(page,in:workspace,tool:tool) }
                 }.labelStyle(.iconOnly)
                 Button("Done") { dismiss() }
             }.padding()
@@ -117,7 +120,7 @@ struct WebPanel: View {
         #if os(macOS)
         .frame(minWidth:760,minHeight:550)
         #endif
-        .task { await session.open(page,in:workspace) }
+        .task { await session.open(page,in:workspace,tool:tool) }
         .onDisappear {
             session.end()
             Task { await workspace.refresh() }

@@ -61,6 +61,7 @@ private struct VisualBlock: View {
     let block: Record
     let live: Live
     let choose: (String) -> Void
+    var externalData = false
     @State private var tab = 0
     @State private var answers: [Int:Int] = [:]
     @State private var copied = false
@@ -79,6 +80,8 @@ private struct VisualBlock: View {
             LazyVGrid(columns:[GridItem(.adaptive(minimum:120),alignment:.leading)],alignment:.leading,spacing:10) {
                 ForEach(block.records("items").indices,id:\.self) { i in stat(block.records("items")[i]) }
             }
+        case "table" where block.fields["source"] != nil, "chart" where block.fields["source"] != nil:
+            FileVisual(block:block,live:live,choose:choose)
         case "table": table
         case "chart": VisualChart(block:block,live:live)
         case "steps":
@@ -171,9 +174,9 @@ private struct VisualBlock: View {
     }
 
     private var table: some View {
-        let file = block.fields["source"] != nil
+        let file = externalData
         let heads = (block.fields["columns"] as? [Any] ?? []).map { file ? cell($0) : live.show($0) }
-        let rows = (block.fields["rows"] as? [[Any]] ?? []).map { $0.map { live.show($0) } }
+        let rows = (block.fields["rows"] as? [[Any]] ?? []).map { $0.map { file ? cell($0) : live.show($0) } }
         let caption = live.show(block.fields["caption"])
         return VStack(alignment:.leading,spacing:4) {
             ScrollView(.horizontal) {
@@ -186,7 +189,6 @@ private struct VisualBlock: View {
                 }
             }
             if !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(.secondary) }
-            if file { fileNote("This table reads a workspace file. Open the chat on the web to see it.") }
         }
     }
 
@@ -228,9 +230,51 @@ private struct VisualBlock: View {
     }
 }
 
-/// Workspace files (a block's "source") are read on the web only.
-private func fileNote(_ text: String) -> some View {
-    Label(text,systemImage:"doc.text").font(.caption).foregroundStyle(.secondary)
+struct VisualSource: EnvironmentKey {
+    let api: CoreAPI
+    let chat: String
+    static let defaultValue: VisualSource? = nil
+}
+extension EnvironmentValues {
+    var visualSource: VisualSource? {
+        get { self[VisualSource.self] }
+        set { self[VisualSource.self] = newValue }
+    }
+}
+
+private struct FileVisual: View {
+    let block: Record
+    let live: Live
+    let choose: (String) -> Void
+    @Environment(\.visualSource) private var source
+    @State private var data: VisualData?
+    @State private var problem: String?
+    @State private var generation = 0
+
+    var body: some View {
+        let path = block.object("source").text("file")
+        VStack(alignment:.leading,spacing:6) {
+            if let problem { Text(problem).foregroundStyle(.secondary) }
+            else if let data {
+                if let resolved = try? data.materialize(block) {
+                    VisualBlock(block:resolved,live:live,choose:choose,externalData:true)
+                } else { Text("Check the column names in this file.") }
+            } else { ProgressView() }
+            HStack {
+                Label(path,systemImage:"doc.text").lineLimit(2)
+                Button("Reload") { generation += 1 }.buttonStyle(.borderless)
+            }.font(.caption)
+        }
+        .task(id:[source?.chat ?? "",path,String(generation)]) {
+            data = nil
+            problem = nil
+            guard let source else { problem = "This conversation has no workspace."; return }
+            do {
+                let fresh = try await source.api.visualData(chat:source.chat,file:path)
+                if !Task.isCancelled { data = fresh }
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
 }
 
 private struct VisualChart: View {
@@ -270,8 +314,7 @@ private struct VisualChart: View {
         let title = live.show(block.fields["title"])
         VStack(alignment:.leading,spacing:6) {
             if !title.isEmpty { Text(title).font(.subheadline.bold()) }
-            if block.fields["source"] != nil { fileNote("This chart reads a workspace file. Open the chat on the web to see it.") }
-            else if data.points.isEmpty { Text("No data to chart with these values.").font(.caption).foregroundStyle(.secondary) }
+            if data.points.isEmpty { Text("No data to chart with these values.").font(.caption).foregroundStyle(.secondary) }
             else {
                 let x = block.text("xLabel","X"), y = block.text("yLabel","Value")
                 if kind == "pie" {
