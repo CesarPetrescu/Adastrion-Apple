@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: apple-${{ github.event.pull_request.number || github.ref }}
+  group: apple-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 jobs:

@@ -8,9 +8,10 @@ struct ComputersView: View {
     let viewSessions: (String) -> Void
     var body: some View {
         List {
+            NavigationLink { BootAccessView(workspace:workspace) } label: { Label("Portable USB",systemImage:"externaldrive") }
             if workspace.devices.isEmpty {
                 ContentUnavailableView("No connected computers",systemImage:"desktopcomputer",
-                    description:Text("Sign in to Adastrion Code on your Windows or Linux computer, then allow a folder."))
+                    description:Text("Sign in to Adastrion Code on your Windows, Linux or Mac computer, then allow a folder."))
             }
             ForEach(workspace.devices) { computer in
                 NavigationLink {
@@ -54,6 +55,7 @@ private struct ComputerView: View {
                     VStack(alignment:.leading,spacing:6) {
                         Label(folder.text("name"),systemImage:"folder").font(.headline)
                         Text(folder.text("displayPath")).font(.caption.monospaced())
+                        NavigationLink("Folder permissions") { PermissionsView(workspace:workspace,folder:folder.id) }
                         Text("App control \(folder.flag("appControl") ? "on" : "off") · Atlas \(folder.flag("atlasDelegation") ? "on" : "off")")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if folder.flag("appControl") && workspace.admissionOpen && computer?.flag("online") == true && workspace.controller.supports(computer) {
