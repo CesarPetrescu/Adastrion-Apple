@@ -178,17 +178,28 @@ extension CodeHost {
     func files(_ method: String, id: String, session: Session, params: Frame, _ reply: @escaping (Result<Frame, HostError>) -> Void) {
         let workspaceId = session.meta.workspaceId, chatId = session.chatId
         let cwd = session.meta.cwd, cwdId = session.meta.cwdId, start = session.meta.startTree, startedAt = session.meta.startedAt, held = session.running
+        let atlas = params["atlas"] as? Bool == true || session.meta.atlas
         Task.detached { [self] in
             do {
                 try await sync()
-                if let e = queue.sync(execute: { allowed(workspaceId) }) { throw e }
+                if let e = queue.sync(execute: { allowed(workspaceId, atlas: atlas) }) { throw e }
                 try Folders.verify(cwd, id: cwdId)
                 let began = Date()
-                let (kind, body, result) = try Self.answer(method, cwd: cwd, chatId: chatId, start: start, startedAt: startedAt, held: held, params: params)
+                let (kind, body, result): (String, Data, Frame)
+                if method.hasPrefix("files/import") || method.hasPrefix("files/export") {
+                    (kind, body, result) = try Transfers().run(method, params, chat: chatId, cwd: cwd, root: cwdId ?? "") {
+                        try queue.sync {
+                            guard sessions[chatId] === session else { throw HostError("not_found", "Session ended.") }
+                            if let e = allowed(workspaceId, atlas: atlas) { throw e }
+                        }
+                    }
+                } else {
+                    (kind, body, result) = try Self.answer(method, cwd: cwd, chatId: chatId, start: start, startedAt: startedAt, held: held, params: params)
+                }
                 // a slow read (a big diff, a slow disk) answers only if Core still has the grant on afterwards
                 if Date().timeIntervalSince(began) > 1 { try await sync() }
                 queue.async { [self] in
-                    if let e = allowed(workspaceId) { return reply(.failure(e)) }
+                    if let e = allowed(workspaceId, atlas: atlas) { return reply(.failure(e)) }
                     guard sessions[chatId] === session else { return reply(.failure(HostError("not_found", "This computer has no such session."))) }
                     do { try Folders.verify(cwd, id: cwdId) } catch { return reply(.failure(error as? HostError ?? HostError("workspace_unavailable", "\(error)"))) }
                     for chunk in Wire.chunks(body, head: ["type": kind, "id": id]) { channel.send(chunk, windowed: false) }

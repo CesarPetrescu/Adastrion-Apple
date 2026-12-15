@@ -31,7 +31,7 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
     }
 
     /// Capabilities this host declares: Core sends only what they cover.
-    public static let capabilities = ["replication", "control", "controller.apple", "files", "sessions.start", "sessions.start.config", "atlas.delegation"]
+    public static let capabilities = ["replication", "control", "controller.apple", "files", "file-transfers", "sessions.start", "sessions.start.config", "atlas.delegation"]
 
     public let queue = DispatchQueue(label: "adastrion.host")
     public let link: CoreLink
@@ -291,7 +291,8 @@ public final class CodeHost { // not "Host": Foundation has one on macOS
         }
         switch method {
         case "session/start": startSession(f["chatId"] as? String ?? "", params, reply)
-        case "files/get", "files/diff", "files/changes":
+        case "files/get", "files/diff", "files/changes", "files/export", "files/export-read",
+             "files/import", "files/import-write", "files/import-commit", "files/import-cancel":
             guard let s = (f["chatId"] as? String).flatMap({ sessions[$0] }) else { return reply(.failure(HostError("not_found", "This computer has no such session."))) }
             files(method, id: id, session: s, params: params, reply)
         default: reply(.failure(HostError("unknown_method", "This host does not answer \(method).")))
