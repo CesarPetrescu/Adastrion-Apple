@@ -63,7 +63,18 @@ public enum Decision: Equatable {
     }
 }
 
-/// Needs you rows that are dismissed or retried in place.
+public extension Record {
+    /// Review holds stay visible in Failures regardless of age or which decision filters are selected.
+    var isMessageFailure: Bool { text("kind") == "command" && ["recovery","failed"].contains(text("state")) }
+
+    /// Core independently rechecks chat ownership, workspace and access before starting an isolated process.
+    var mayPrepareAgent: Bool {
+        UUID(uuidString:id) != nil && text("mode") == "agent" && !managed && !isCode && !archived
+            && text("parentChatId").isEmpty && !flag("temporary") && !["shared","agent","project"].contains(text("chromeStorage"))
+    }
+}
+
+/// Each message still requires its own review before retrying.
 public enum InboxAction {
     case dismiss, retry, clearBlocker
 

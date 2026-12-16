@@ -7,6 +7,8 @@ struct ConversationView: View {
     let chat: Record
     @State private var chatTools = false
     @State private var inspector = false
+    @State private var editingAgent: String?
+    @State private var liveChat: String?
     @State private var settings = false
     @State private var finding = false
     @State private var query = ""
@@ -44,6 +46,24 @@ struct ConversationView: View {
             }
         }
         .navigationTitle(chat.title)
+        .onChange(of: running) { _, started in if started { editingAgent = nil } }
+        .onChange(of: workspace.connected) { _, online in if !online { editingAgent = nil } }
+        .task(id: workspace.connected && available && !chat.isCode ? chat.id : nil) {
+            liveChat = nil
+            guard workspace.connected, available, !chat.isCode else { return }
+            let status = try? await workspace.api.call("/api/voice/status")
+            guard !Task.isCancelled, let status, status.object("conversation").flag("enabled") else { return }
+            liveChat = chat.id
+        }
+        .task(id: editingAgent == chat.id && !draft.empty && available && !running && workspace.connected && chat.mayPrepareAgent ? chat.id : nil) {
+            guard editingAgent == chat.id, !draft.empty, available, !running, workspace.connected, chat.mayPrepareAgent else { return }
+            do {
+                try await Task.sleep(nanoseconds: 350_000_000)
+                try Task.checkCancellation()
+                // Words and attachments remain local until Send.
+                _ = try await workspace.api.call("/api/chats/\(chat.id)/prepare","POST",[:])
+            } catch { /* Send can still start a cold Agent. */ }
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -58,6 +78,9 @@ struct ConversationView: View {
             Menu {
                 Text(chat.text("model"))
                 Text(chat.text("harness").uppercased())
+                if liveChat == chat.id && workspace.connected && available && !chat.isCode {
+                    Link("Open chat for Live voice on the web", destination: workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id))
+                }
                 if available { Button("Chat settings") { settings = true } }
                 ShareLink(item:workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id)) {
                     Label("Share conversation link",systemImage:"square.and.arrow.up")
@@ -267,7 +290,10 @@ struct ConversationView: View {
             HStack(alignment:.bottom, spacing:6) {
                 AttachmentButton(workspace:workspace,chat:chat)
                 let editor = workspace.composerEpoch[chat.id, default: 0]
-                TextField("Message",text:Binding(get:{draft.text}, set:{ workspace.typeMessage($0, in: chat, editor: editor) }),axis:.vertical)
+                TextField("Message",text:Binding(get:{draft.text}, set:{ text in
+                    workspace.typeMessage(text, in: chat, editor: editor)
+                    editingAgent = !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !running && workspace.connected ? chat.id : nil
+                }),axis:.vertical)
                     .id(editor)
                     .lineLimit(1...6).textFieldStyle(.plain).padding(12)
                     .background(.quaternary.opacity(0.55),in:RoundedRectangle(cornerRadius:15))

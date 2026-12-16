@@ -2,7 +2,7 @@
 import SwiftUI
 import AdastrionClient
 
-/// Needs you (questions, approvals and problems) or Updates (results), from GET /api/attention.
+/// Separate message failures from decisions and unread results, all from GET /api/attention.
 struct InboxView: View {
     let workspace: Workspace
     let updates: Bool
@@ -12,6 +12,14 @@ struct InboxView: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var filter = "All"
+    @State private var failures: Bool
+
+    init(workspace: Workspace, updates: Bool, finish: @escaping (Record?) -> Void = { _ in }, failures: Bool = false) {
+        self.workspace = workspace
+        self.updates = updates
+        self.finish = finish
+        self._failures = State(initialValue: failures)
+    }
     /// A command row waiting for Retry's confirmation.
     @State private var retrying: Record?
     /// Commands sent again: their Retry stays off until a list read after the request ended (`.distantFuture`: in flight).
@@ -23,7 +31,12 @@ struct InboxView: View {
         i.text("kind") == "task" && ["completed","failed","cancelled"].contains(i.text("state")) || i.text("kind") == "watch_update"
     }
     private var shown: [Record] {
-        let all = items ?? []
+        let rows = items ?? []
+        if !updates && failures {
+            return rows.filter { $0.isMessageFailure && $0.text("state") == "recovery" }
+                + rows.filter { $0.isMessageFailure && $0.text("state") == "failed" }
+        }
+        let all = rows.filter { !$0.isMessageFailure }
         if updates { return all.filter { isUpdate($0) || $0.flag("aged") } }
         let specific = Set(all.filter { ["question","consent"].contains($0.text("kind")) }.map { $0.text("taskId") })
         return all.filter { i in
@@ -36,6 +49,12 @@ struct InboxView: View {
         List {
             Problem(text:problem)
             if !updates {
+                Picker("Inbox",selection:$failures) {
+                    Text("Needs you").tag(false)
+                    Text("Failures · \((items ?? []).filter { $0.isMessageFailure }.count)").tag(true)
+                }.pickerStyle(.segmented)
+            }
+            if !updates && !failures {
                 Picker("Show",selection:$filter) {
                     ForEach(["All","Questions","Approvals","Problems"],id:\.self) { Text($0).tag($0) }
                 }.pickerStyle(.segmented)
@@ -43,11 +62,12 @@ struct InboxView: View {
             if items == nil && problem == nil { ProgressView() }
             if items != nil && shown.isEmpty {
                 if updates { ContentUnavailableView("No unread results",systemImage:"bell",description:Text("Opening a task marks its result as seen.")) }
+                else if failures { ContentUnavailableView("No message failures",systemImage:"checkmark.circle") }
                 else { ContentUnavailableView("Nothing needs you",systemImage:"bell",description:Text("Questions and decisions waiting for you.")) }
             }
             ForEach(Array(shown.enumerated()),id:\.offset) { _, item in row(item) }
         }
-        .navigationTitle(updates ? "Updates" : "Needs you")
+        .navigationTitle(updates ? "Updates" : failures ? "Failures" : "Needs you")
         .disabled(busy)
         .task { await load() }.refreshable { await load() }
         .confirmationDialog("Send this message again?",isPresented:Binding(get:{retrying != nil},set:{ if !$0 { retrying = nil } }),
@@ -124,6 +144,9 @@ struct InboxView: View {
         } else {
             VStack(alignment:.leading,spacing:8) {
                 card
+                if let held = item.object("context").number("heldPrompts"), held > 0 {
+                    Text("Waiting behind this review: \(held)").font(.caption)
+                }
                 HStack {
                     if item.text("kind") == "command" {
                         let sent = resent[item.text("commandId")] != nil

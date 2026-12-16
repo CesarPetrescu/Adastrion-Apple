@@ -65,3 +65,9 @@ Open a successful [main workflow run](https://github.com/CesarPetrescu/Adastrion
 ## License and contributions
 
 The client, build scripts and sample assets are [GPL-3.0-only](LICENSE). See the [brand policy](TRADEMARKS.md) and [contribution guide](CONTRIBUTING.md). Contributors retain copyright and are asked for [additional permission](CLA.md) for official Apple distribution. Third-party dependencies and contributions must be reviewed before any store release.
+
+### Message recovery, prepared Agents and Live voice
+
+Inbox separates failed and interrupted messages from decisions and unread results, including older reviews. Check the conversation before using Retry. Watch directs interrupted work to the phone for review. A fresh edit in an eligible Agent sends an empty preparation request after a short delay. The message and its attachments stay local until Send.
+
+When Core advertises Live conversation support, the chat actions menu can open that chat on the web. Sign in there if needed and choose Live to start the microphone. This handoff uses only the chat link. Native WebRTC recording and playback are still pending. Distribution still follows the provisioning and signing requirements in [Signing](docs/SIGNING.md).

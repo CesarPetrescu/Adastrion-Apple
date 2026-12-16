@@ -115,9 +115,21 @@ private struct WatchHome:View {
                 NavigationLink { WatchChat(api:api) } label: { Label("New chat",systemImage:"plus") }
                 if !errorText.isEmpty { Text(errorText).foregroundStyle(.orange) }
                 if !message.isEmpty { Text(message).font(.caption) }
-                if !needs.isEmpty {
+                let decisions = needs.filter { $0.text("kind") != "command" }
+                let failures = needs.filter { $0.text("kind") == "command" }
+                if !decisions.isEmpty {
                     Section("Needs you") {
-                        ForEach(needs.indices,id:\.self) { i in need(needs[i]) }
+                        ForEach(decisions.indices,id:\.self) { i in need(decisions[i]) }
+                    }
+                }
+                if !failures.isEmpty {
+                    Section("Failures") {
+                        ForEach(failures.indices,id:\.self) { i in
+                            VStack(alignment:.leading) {
+                                Text(failures[i].text("state") == "recovery" ? "Message needs review" : "Message failed")
+                                Text("Review in the phone Inbox before retrying.").font(.caption)
+                            }
+                        }
                     }
                 }
                 Section("Chats") {

@@ -76,9 +76,10 @@ struct TeamView: View {
 
     @ViewBuilder private func attention(_ gate: Record) -> some View {
         Section("Needs your attention") {
-            if inbox.isEmpty { Text("You’re all caught up.").foregroundStyle(.secondary) }
-            ForEach(inbox.indices,id:\.self) { i in
-                let item = inbox[i]
+            let decisions = inbox.filter { !$0.isMessageFailure }
+            if decisions.isEmpty { Text("You’re all caught up.").foregroundStyle(.secondary) }
+            ForEach(decisions.indices,id:\.self) { i in
+                let item = decisions[i]
                 Button {
                     if !item.text("taskId").isEmpty { page = .task(item.text("taskId")) }
                     else if let chat = workspace.chats.first(where: { $0.id == item.text("chatId") }) { finish(chat) }
@@ -90,6 +91,10 @@ struct TeamView: View {
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                     }
                 }
+            }
+            if inbox.contains(where: { $0.isMessageFailure }) {
+                NavigationLink { InboxView(workspace:workspace,updates:false,finish:finish,failures:true) }
+                    label: { Label("Failures",systemImage:"exclamationmark.bubble") }
             }
             Button("Review decisions and approvals") { page = gate.flag("team") ? .inbox : .attention }
             if gate.flag("team") { Button("Updates and threads") { page = .updates } }

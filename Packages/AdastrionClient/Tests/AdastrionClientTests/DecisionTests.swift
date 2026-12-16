@@ -68,6 +68,20 @@ final class DecisionTests: XCTestCase {
         XCTAssertEqual(remember?.first?["expectedRevision"] as? Int, 2)
     }
 
+    func testFailuresAndPreparation() {
+        for state in ["failed", "recovery"] {
+            XCTAssertTrue(Record(["kind":"command","state":state,"aged":true]).isMessageFailure)
+        }
+        XCTAssertFalse(Record(["kind":"task","state":"failed"]).isMessageFailure)
+        XCTAssertFalse(Record(["kind":"command","state":"running"]).isMessageFailure)
+        let agent = Record(["id":UUID().uuidString,"mode":"agent"])
+        XCTAssertTrue(agent.mayPrepareAgent)
+        for override in [["mode":"chat"], ["temporary":true], ["agentTaskId":"task"], ["chromeStorage":"shared"],
+                         ["execution":["kind":"device"]], ["parentChatId":"parent"]] as [[String:Any]] {
+            XCTAssertFalse(agent.merging(override).mayPrepareAgent)
+        }
+    }
+
     func testInboxRowsActInPlace() throws {
         let chat = UUID().uuidString, command = UUID().uuidString
         let row = Record(["kind": "command", "state": "recovery", "chatId": chat, "commandId": command])
