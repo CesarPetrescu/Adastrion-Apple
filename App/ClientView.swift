@@ -480,9 +480,8 @@ struct ChatForm: View {
                         ForEach(workspace.projects) { Text($0.text("name")).tag($0.id) }
                     }
                 }
-                Picker("Model",selection:$model) {
+                HealthPicker(workspace: workspace, models: options, selection: $model) {
                     if chat == nil { Text("Account default").tag("") }
-                    ForEach(options) { Text($0.text("label",$0.id)).tag($0.id) }
                 }.onChange(of:model) { _,newModel in
                     thinking = newModel == chat?.text("model") ? chat?.text("thinking") ?? "" : ""
                 }

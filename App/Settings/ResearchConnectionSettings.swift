@@ -157,9 +157,8 @@ struct ResearchOptions: View {
             Text("Pi").tag("pi")
             Text("DeepSeek Harness").tag("dsh")
         }
-        Picker("Model", selection: $model) {
+        HealthPicker(workspace: workspace, models: models, selection: $model) {
             if !models.contains(where: { $0.id == model }) { Text(model.isEmpty ? "Choose" : model).tag(model) }
-            ForEach(models) { Text($0.text("label", $0.id)).tag($0.id) }
         }
         Stepper("Runs at once · \(concurrency)", value: $concurrency, in: 1...6)
         TextField("From (HH:MM, empty for any time)", text: $start)

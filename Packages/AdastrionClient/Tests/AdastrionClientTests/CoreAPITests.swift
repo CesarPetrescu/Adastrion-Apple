@@ -20,6 +20,13 @@ private final class FixtureTransport: URLProtocol {
              ("POST", "/api/auth/register") where cookie == nil:
             headers["Set-Cookie"] = "ac_session=first-session; Path=/; Secure; HttpOnly; SameSite=Lax, ac_known=other; Path=/api/auth; HttpOnly"
             body = #"{"user":{"id":"first"},"logoutReceipt":"receipt"}"#
+        case ("GET", "/api/models/health") where cookie == "ac_session=first-session":
+            if request.value(forHTTPHeaderField: "Accept") == "text/event-stream" {
+                status = 503
+                body = "{}"
+            } else {
+                body = #"{"SmartModel":{"state":"up","ms":123}}"#
+            }
         case ("GET", "/api/auth/me") where cookie == "ac_session=first-session":
             body = #"{"user":{"id":"first"}}"#
         case ("POST","/api/chats/3f726ff1-512f-44da-a76c-21715d68d1d2/files/upload") where address.query == "path=inputs":
@@ -48,6 +55,20 @@ final class CoreAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureTransport.self]
         return CoreAPI(origin:try Origin("https://example.invalid"),cookie:cookie,configuration:configuration)
+    }
+
+    @MainActor func testHealthFallbackUsesSessionAndStopsOnCancellation() async throws {
+        let client = try api("first-session")
+        let observation = Task {
+            var labels = [String]()
+            await client.watchModelHealth { snapshot in
+                labels.append(snapshot.object("SmartModel").healthLabel)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return labels
+        }
+        let labels = await observation.value
+        XCTAssertEqual(labels, ["Online · 123 ms"])
     }
 
     func testWorkspaceUploadAndBoundedExport() async throws {

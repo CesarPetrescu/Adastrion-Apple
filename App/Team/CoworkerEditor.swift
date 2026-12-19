@@ -85,9 +85,8 @@ struct CoworkerEditor: View {
                 Text("Pi").tag("pi")
                 Text("DeepSeek Harness").tag("dsh")
             }
-            Picker("Model",selection:$form.model) {
+            HealthPicker(workspace: workspace, models: workspace.models, selection: $form.model) {
                 if form.model.isEmpty { Text("Choose a model").tag("") }
-                ForEach(workspace.models) { Text($0.text("label",$0.id)).tag($0.id) }
             }
             Picker("Reasoning",selection:$form.thinking) {
                 ForEach(levels,id:\.self) { Text($0.capitalized).tag($0) }

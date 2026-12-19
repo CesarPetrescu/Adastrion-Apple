@@ -203,9 +203,8 @@ struct ChatDefaultsSettings: View {
                     Text("Pi").tag("pi")
                     Text("DeepSeek Harness").tag("dsh")
                 }
-                Picker("Default model", selection: Binding(get: { user.text("defaultModel") }, set: { setModel($0) })) {
+                HealthPicker(workspace: workspace, models: choices, selection: Binding(get: { user.text("defaultModel") }, set: { setModel($0) }), title: "Default model") {
                     if !choices.contains(where: { $0.id == user.text("defaultModel") }) { Text("Current default").tag(user.text("defaultModel")) }
-                    ForEach(choices) { model in Text(model.text("label", model.id)).tag(model.id) }
                 }
                 if !levels.isEmpty {
                     Picker("Default reasoning", selection: binding("defaultThinking", levels.first ?? "")) {

@@ -57,9 +57,8 @@ struct PreferencesView: View {
                     Text("Pi").tag("pi")
                     Text("DSH").tag("dsh")
                 }
-                Picker("Model",selection:$model) {
+                HealthPicker(workspace: workspace, models: workspace.models, selection: $model) {
                     if !workspace.models.contains(where: { $0.id == model }) { Text("Current default").tag(model) }
-                    ForEach(workspace.models) { option in Text(option.text("label", option.id)).tag(option.id) }
                 }.onChange(of: model) {
                     if !levels.contains(thinking) { thinking = levels.first ?? "" }
                 }

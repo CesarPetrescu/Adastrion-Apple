@@ -74,8 +74,7 @@ private struct NewRunForm: View {
             if let problem = activity.problem { Text(problem).foregroundStyle(.red) }
             TextField("Task",text:$task,axis:.vertical).lineLimit(3...10)
             TextField("Title (optional)",text:$title)
-            Picker("Model",selection:$model) {
-                ForEach(workspace.models) { Text($0.text("label",$0.id)).tag($0.id) }
+            HealthPicker(workspace: workspace, models: workspace.models, selection: $model) {
             }
             Picker("Work for",selection:$minutes) {
                 ForEach(ContinuousAction.durations.indices,id:\.self) { i in

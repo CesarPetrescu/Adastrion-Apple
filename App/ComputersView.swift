@@ -92,9 +92,8 @@ private struct StartCodeView: View {
                 Text("Pi runs commands as the computer’s user. Choosing a folder does not restrict its access to that folder.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if !folder.text("gitRoot").isEmpty { Toggle("Use a new Git worktree",isOn:$worktree) }
-                Picker("Model",selection:$model) {
+                HealthPicker(workspace: workspace, models: workspace.codeModels, selection: $model) {
                     Text("Default").tag("")
-                    ForEach(workspace.codeModels) { Text($0.text("label",$0.id)).tag($0.id) }
                 }
                 if workspace.account.fields["defaultUltra"] != nil {
                     Toggle("Ultra helpers",isOn:Binding(get:{ultra ?? workspace.account.flag("defaultUltra")},set:{

@@ -74,6 +74,7 @@ struct AdminView: View {
                 row("System", "info.circle", "Models, sandbox image and isolation.") { AdminSystem(workspace: workspace) }
                 row("Rollouts", "flag", "Atlas in people's chats and AI replies for Code.") { AdminRollouts(workspace: workspace) }
                 row("Server Ledger", "flask", "Research for people without their own Ledger.") { AdminLedger(workspace: workspace) }
+                row("Model health", "waveform.path.ecg", "Live status and 30 days of availability.") { AdminModelHealth(workspace: workspace) }
                 row("Usage", "chart.bar", "Tokens by model and by person.") { AdminUsage(workspace: workspace) }
             }
         }

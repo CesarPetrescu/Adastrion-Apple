@@ -131,8 +131,7 @@ struct TemporaryView: View {
 
     private var settingsMenu: some View {
         Menu {
-            Picker("Model",selection:Binding(get:{ session.model },set:{ session.choose($0) })) {
-                ForEach(session.models) { Text($0.text("label",$0.id)).tag($0.id) }
+            HealthPicker(workspace: workspace, models: session.models, selection: Binding(get:{ session.model },set:{ session.choose($0) })) {
             }
             Picker("Reasoning",selection:$session.thinking) {
                 ForEach(session.selected?.strings("thinkingLevels") ?? [],id:\.self) { Text($0.capitalized).tag($0) }
