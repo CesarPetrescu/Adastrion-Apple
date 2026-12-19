@@ -34,7 +34,7 @@ struct HealthPicker<Extra: View>: View {
                 }.tag(model.id)
             }
         }
-        .accessibilityHint("Quick checks run every minute. Larger requests may still queue or fail.")
+        .accessibilityHint("Status reflects recent requests and occasional checks on idle models. Larger requests may still queue or fail.")
         .task(id: phase) {
             guard phase == .active else { return }
             checks = Record()
@@ -59,7 +59,7 @@ struct AdminModelHealth: View {
                     Text("30 days").tag(30)
                 }.pickerStyle(.segmented)
             } footer: {
-                Text("Quick checks run every minute. Larger requests may still queue or fail. Green means online, orange means some failures, red means all failed. Gray means no checks. Uptime counts completed checks only.")
+                Text("Status reflects recent requests and occasional checks on idle models. Larger requests may still queue or fail. Green means online, orange means some failures, red means all failed. Gray means no checks. Percentages count observed results only.")
             }
             if let error { Text(error).foregroundStyle(.secondary) }
             else if report.fields.isEmpty { ProgressView() }
