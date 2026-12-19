@@ -384,7 +384,6 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(response.firstMatch.waitForExistence(timeout: 20))
         XCTAssertEqual(response.count, 1)
         XCTAssertFalse(suggestion.exists)
-        #if os(macOS)
         let editor = app.descendants(matching: .any)["composer"].firstMatch
         let send = app.buttons["send-message"]
         let leave = app.buttons["Leave offline demo"]
@@ -392,6 +391,7 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(leave.waitForExistence(timeout: 10))
         XCTAssertFalse(leave.frame.intersects(editor.frame), "Leave offline demo overlaps the composer")
         XCTAssertTrue(wait(editor, "isHittable == true", timeout: 10))
+        #if os(macOS)
         editor.click()
         app.typeText("Explain the unit conversion")
         XCTAssertTrue(wait(send, "isEnabled == true", timeout: 10))
@@ -399,8 +399,18 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(wait(send, "isEnabled == false", timeout: 10))
         XCTAssertTrue(app.staticTexts["Explain the unit conversion"].firstMatch.waitForExistence(timeout: 10))
         leave.click()
-        XCTAssertTrue(demo.waitForExistence(timeout: 10))
+        #else
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(send.frame.maxY, leave.frame.minY)
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 3) {
+            XCTAssertLessThanOrEqual(editor.frame.maxY, leave.frame.minY)
+            XCTAssertLessThanOrEqual(leave.frame.maxY, keyboard.frame.minY)
+        }
+        leave.tap()
         #endif
+        XCTAssertTrue(demo.waitForExistence(timeout: 10))
     }
 
     private func wait(_ element: XCUIElement, _ state: String, timeout: TimeInterval) -> Bool {

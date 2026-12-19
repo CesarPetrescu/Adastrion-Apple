@@ -227,8 +227,11 @@ struct AccountView: View {
                     }
                 }
                 #else
-                WorkspaceView().safeAreaInset(edge: .bottom) {
-                    Button("Leave offline demo") { session.demo = false }.padding(8)
+                VStack(spacing: 0) {
+                    WorkspaceView()
+                    Button { session.demo = false } label: {
+                        Text("Leave offline demo").frame(minHeight: 44)
+                    }
                 }
                 #endif
             } else if session.loading {
