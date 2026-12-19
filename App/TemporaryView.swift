@@ -18,7 +18,7 @@ struct TemporaryView: View {
 
     var body: some View {
         VStack(spacing:0) {
-            TranscriptScroll(follow: $follow) {
+            TranscriptScroll(follow: $follow, live: session.running) {
                 VStack(alignment:.leading,spacing:16) { content }.padding()
             }.onChange(of: session.phase == .new) { if session.phase == .new { follow = true } }
             Divider()

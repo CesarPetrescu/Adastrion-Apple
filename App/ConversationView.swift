@@ -194,7 +194,7 @@ struct ConversationView: View {
 
     @ViewBuilder private var transcript: some View {
         if finding { findBar }
-        TranscriptScroll(follow: $follow, matchID: matchID) {
+        TranscriptScroll(follow: $follow, live: running, matchID: matchID) {
             LazyVStack(alignment:.leading,spacing:20) {
                 if workspace.timeline.before != nil {
                     Button("Load earlier messages") { Task { follow = false; await workspace.load(chat.id,older:true) } }
@@ -222,7 +222,7 @@ struct ConversationView: View {
                 if running {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text(workspace.timeline.activity.isEmpty ? "Working…" : workspace.timeline.activity.capitalized)
+                        Text(workspace.timeline.activity.isEmpty ? "Working…" : workspace.timeline.activity.capitalized).lineLimit(1)
                     }.foregroundStyle(.secondary)
                 }
                 if !chat.text("lastError").isEmpty { Text(chat.text("lastError")).foregroundStyle(.red) }

@@ -273,18 +273,31 @@ public struct Transcript {
 
 /// Compare motion inside the scroll view separately from the height of a streaming message.
 public struct TranscriptViewport: Equatable, Sendable {
-    private let size: CGSize
     let offset: CGFloat
+    let width: CGFloat
+    let visibleHeight: CGFloat
+    let height: CGFloat
     public let atBottom: Bool
 
-    public init(bounds: CGRect, height: CGFloat) {
-        size = bounds.size
+    public init(bounds: CGRect, height: CGFloat, reserved: CGFloat = 0) {
         offset = bounds.minY
-        atBottom = height - bounds.maxY <= 0.25
+        width = bounds.width
+        visibleHeight = bounds.height
+        self.height = height
+        atBottom = max(height, reserved) - bounds.maxY <= 0.25
+    }
+
+    /// Reserve the space already seen, so a link closing cannot clamp the reader to the new end.
+    public func minimumHeight(after previous: Self?, reserved: CGFloat, live: Bool, following: Bool) -> CGFloat {
+        if width != previous?.width || visibleHeight != previous?.visibleHeight {
+            return live && following ? height : 0
+        }
+        if !following { return min(max(height, reserved), max(0, offset + visibleHeight + 1)) }
+        return live ? max(height, reserved) : 0
     }
 
     public func follows(after previous: Self?, following: Bool) -> Bool {
-        guard let previous, size == previous.size else { return following }
+        guard let previous, width == previous.width, visibleHeight == previous.visibleHeight else { return following }
         if offset < previous.offset && !atBottom { return false }
         if offset > previous.offset && atBottom { return true }
         return following

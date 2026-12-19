@@ -37,6 +37,22 @@ final class TranscriptTests: XCTestCase {
         XCTAssertFalse(reading.follows(after: typing, following: false))
     }
 
+    func testStreamingHeightSurvivesReformatAndReleasesOnCompletion() {
+        let bounds = CGRect(x: 0, y: 400, width: 390, height: 600)
+        let first = TranscriptViewport(bounds: bounds, height: 1000)
+        let shorter = TranscriptViewport(bounds: bounds, height: 895)
+        XCTAssertEqual(shorter.minimumHeight(after: first, reserved: 1000, live: true, following: true), 1000)
+        XCTAssertEqual(shorter.minimumHeight(after: first, reserved: 1000, live: false, following: true), 0)
+        let paused = TranscriptViewport(bounds: CGRect(x: 0, y: 399, width: 390, height: 600), height: 1000)
+        XCTAssertEqual(paused.minimumHeight(after: first, reserved: 1000, live: false, following: false), 1000)
+        let drag = TranscriptViewport(bounds: bounds.offsetBy(dx: 0, dy: -1), height: 895, reserved: 1000)
+        XCTAssertFalse(drag.follows(after: shorter, following: true))
+        XCTAssertTrue(shorter.follows(after: drag, following: false))
+        XCTAssertEqual(shorter.minimumHeight(after: first, reserved: 1000, live: true, following: false), 1000)
+        let wider = TranscriptViewport(bounds: CGRect(x: 0, y: 0, width: 820, height: 600), height: 640)
+        XCTAssertEqual(wider.minimumHeight(after: first, reserved: 1000, live: true, following: true), 640)
+    }
+
     func testCoreFileBlocksAndImageNotesLeaveUserText() {
         let agent = "Look\n\n<attachments>\n- /chat/uploads/0a1b2c3d-spec.pdf (1234 bytes, application/pdf)\n- /chat/uploads/0a1b2c3e-a b.txt (5 bytes, text/plain)\n</attachments>\n\n[Image: original 2048x1536, displayed at 2000x1500.]"
         XCTAssertEqual(Post.splitAttachments(agent).text, "Look")
