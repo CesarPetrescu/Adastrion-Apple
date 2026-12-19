@@ -33,8 +33,10 @@ public struct LiveVoice {
         switch frame.text("type") {
         case "error": throw CoreError(frame.text("message", "The call ended."))
         case "answer":
-            let sdp = frame.text("sdp")
-            guard !answered, sdp.hasPrefix("v=0"), sdp.contains("\nm=audio "), !sdp.contains("\nm=video ") else {
+            // Swift can treat CRLF as a single character. Check whole SDP lines on every platform.
+            let lines = frame.text("sdp").split(whereSeparator: \.isNewline)
+            guard !answered, lines.first == "v=0", lines.contains(where: { $0.hasPrefix("m=audio ") }),
+                  !lines.contains(where: { $0.hasPrefix("m=video ") }) else {
                 throw CoreError("Invalid voice connection.")
             }
             answered = true

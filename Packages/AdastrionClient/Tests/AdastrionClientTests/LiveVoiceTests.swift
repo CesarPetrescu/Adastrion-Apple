@@ -3,6 +3,18 @@ import XCTest
 @testable import AdastrionClient
 
 final class LiveVoiceTests: XCTestCase {
+    func testAudioAnswerLineEndings() throws {
+        for newline in ["\r\n", "\n"] {
+            var call = LiveVoice()
+            let audio = "v=0" + newline + "m=audio 9 UDP/TLS/RTP/SAVPF 111" + newline
+            XCTAssertThrowsError(try call.receive(Record(["type":"answer", "sdp":audio + "m=video 9"])))
+            try call.receive(Record(["type":"answer", "sdp":audio]))
+            XCTAssertThrowsError(try call.receive(Record(["type":"answer", "sdp":audio])))
+            try call.receive(Record(["type":"ready"]))
+            XCTAssertTrue(call.ready)
+        }
+    }
+
     func testHandshakeAndReview() throws {
         let api = CoreAPI(origin: try Origin("https://example.invalid"), cookie: "fixture")
         let socket = try api.liveVoiceSocket()
