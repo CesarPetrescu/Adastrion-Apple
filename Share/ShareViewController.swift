@@ -26,8 +26,10 @@ final class ShareViewController: UIViewController {
 
 /// Copies one shared file, refusing what the app would refuse anyway.
 private func copyShared(_ source: URL, to target: URL) throws {
-    let size = try source.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-    guard size <= 20 * 1024 * 1024 else { throw CoreError("Share files up to 20 MB.") }
+    let info = try source.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+    guard info.isRegularFile == true, let size = info.fileSize, size <= 20 * 1024 * 1024 else {
+        throw CoreError("Share files up to 20 MB.")
+    }
     try FileManager.default.copyItem(at:source,to:target)
 }
 
@@ -143,8 +145,8 @@ private struct SharePicker: View {
             self.owner = nil
             return
         }
-        if choice.hasPrefix("chat:") { drop.chat = String(choice.dropFirst(5)) }
-        if choice.hasPrefix("project:") { drop.project = String(choice.dropFirst(8)) }
+        drop.chat = choice.hasPrefix("chat:") ? String(choice.dropFirst(5)) : nil
+        drop.project = choice.hasPrefix("project:") ? String(choice.dropFirst(8)) : nil
         do {
             try box.finish(drop)
             close()

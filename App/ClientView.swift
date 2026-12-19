@@ -213,15 +213,20 @@ struct ClientView: View {
     }
 
     #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private func shortcut(_ label: String, _ symbol: String, _ id: String, dot: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action:action) {
-            VStack(spacing:4) {
-                Image(systemName:symbol).font(.body.weight(.medium)).frame(height:20)
+            let large = dynamicTypeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(spacing:4))
+            layout {
+                Image(systemName:symbol).font(.body.weight(.medium)).frame(minHeight:20)
                     .overlay(alignment:.topTrailing) {
                         if dot { Circle().fill(.green).frame(width:7,height:7).offset(x:5,y:-2) }
                     }
-                Text(label).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
-            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    .accessibilityHidden(true)
+                Text(label).font(large ? .body : .caption2.weight(.medium))
+                    .lineLimit(large ? nil : 1).minimumScaleFactor(0.75)
+            }.frame(maxWidth:.infinity,minHeight:44,alignment:large ? .leading : .center).contentShape(Rectangle())
         }.accessibilityIdentifier(id)
     }
     #endif
@@ -261,7 +266,8 @@ struct ClientView: View {
     @ViewBuilder private var shortcuts: some View {
         let online = workspace.devices.filter { $0.flag("online") }.count
         #if os(iOS)
-        HStack(spacing:2) {
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing:2))
+        layout {
             shortcut("Team","person.2","open-team") { sheet = .team }
                 .accessibilityLabel("Team and Inbox")
             shortcut("Tools","square.grid.2x2","open-tools") { sheet = .tools }

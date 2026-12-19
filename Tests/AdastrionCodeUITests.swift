@@ -2,6 +2,30 @@
 import XCTest
 
 final class AdastrionCodeUITests: XCTestCase {
+    #if os(macOS)
+    @MainActor func testMacProjectSidebarAndNewChatShortcut() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-workspace"]
+        app.launch()
+        let project = app.descendants(matching: .any)["filter-project-hiking"].firstMatch
+        let code = app.descendants(matching: .any)["open-chat-sample"].firstMatch
+        let chat = app.descendants(matching: .any)["open-chat-personal"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 20))
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        XCTAssertLessThan(project.frame.minY, code.frame.minY)
+        project.click()
+        XCTAssertTrue(wait(code, "exists == false", timeout: 10))
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        XCTAssertTrue(app.buttons["Create"].firstMatch.waitForExistence(timeout: 10))
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Mac new chat from project"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+    #endif
+
     @MainActor
     func testOpenCodeFromSidebar() throws {
         continueAfterFailure = false
@@ -222,6 +246,30 @@ final class AdastrionCodeUITests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor func testSidebarShortcutsAtAccessibilitySize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL", "--test-workspace"]
+        app.launch()
+        XCTAssertTrue(app.wait(for:.runningForeground, timeout:20))
+        var previous: XCUIElement?
+        let shortcuts = [("open-team", "Team and Inbox"), ("open-tools", "Tools"), ("open-files", "My files"),
+                         ("open-code", "Code"), ("open-computers", "Computers")]
+        for (id, label) in shortcuts {
+            let item = app.descendants(matching:.any)[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:20), id)
+            XCTAssertTrue(item.label.contains(label), id)
+            if let previous { XCTAssertLessThan(previous.frame.midY, item.frame.midY, id) }
+            previous = item
+        }
+        guard let last = previous else { return }
+        let row = app.cells.containing(.button, identifier:"open-team").firstMatch
+        let image = XCTAttachment(screenshot:(row.exists ? row : last).screenshot())
+        image.name = "Sidebar shortcuts at accessibility text size"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
     /// Recent chats come before projects; the projects section stays as the person left it.
     @MainActor func testSidebarPutsChatsFirst() {
         continueAfterFailure = false
@@ -336,6 +384,17 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(response.firstMatch.waitForExistence(timeout: 20))
         XCTAssertEqual(response.count, 1)
         XCTAssertFalse(suggestion.exists)
+        #if os(macOS)
+        let editor = app.descendants(matching: .any)["composer"].firstMatch
+        let send = app.buttons["send-message"]
+        XCTAssertTrue(wait(editor, "isHittable == true", timeout: 10))
+        editor.click()
+        app.typeText("Explain the unit conversion")
+        XCTAssertTrue(wait(send, "isEnabled == true", timeout: 10))
+        app.typeKey(.return, modifierFlags: .command)
+        XCTAssertTrue(wait(send, "isEnabled == false", timeout: 10))
+        XCTAssertTrue(app.staticTexts["Explain the unit conversion"].firstMatch.waitForExistence(timeout: 10))
+        #endif
     }
 
     private func wait(_ element: XCUIElement, _ state: String, timeout: TimeInterval) -> Bool {

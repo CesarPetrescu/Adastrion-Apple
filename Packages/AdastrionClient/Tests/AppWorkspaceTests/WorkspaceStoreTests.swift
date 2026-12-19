@@ -513,4 +513,93 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(draft.heldFiles.count, 8)
         XCTAssertEqual(draft.next(revision: nil)?.files.count, 8)
     }
+
+    func testOlderReloadCannotUndoANewerHistoryResponse() async throws {
+        let w = try workspace()
+        let chat = Record(["id": "c", "title": "Shared"])
+        w.open(chat)
+        type("unsent", chat, in: w)
+        Core.held = "/api/chats/c"
+        let late = Task { await w.load("c") } // the stub captured a 404
+        await eventually { Core.count("GET /api/chats/c") == 1 }
+        Core.answer("GET /api/chats/c", 200, #"{"chat":{"id":"c","title":"Shared"},"messages":[{"entryId":"m","message":{"role":"user","content":"Hello"}}]}"#)
+        await w.load("c")
+        Core.gate.signal()
+        await late.value
+        XCTAssertEqual(w.selected, "c")
+        XCTAssertEqual(w.drafts["c"]?.text, "unsent")
+        XCTAssertEqual(w.timeline.posts.map(\.text), ["Hello"])
+        XCTAssertNil(w.error)
+
+        Core.answer("GET /api/chats/c", 404, #"{"error":"not_found","message":"Removed."}"#)
+        await w.load("c")
+        XCTAssertNil(w.selected)
+        XCTAssertNil(w.drafts["c"])
+    }
+
+    func testRefreshKeepsNewerLiveController() async throws {
+        let (w, _) = try codeWorkspace()
+        Core.answer("GET /api/chats", 200, #"{"chats":[{"id":"c","execution":{"kind":"device","controllerRevision":3,"connection":"online"}}]}"#)
+        Core.held = "/api/chats"
+        let late = Task { await w.refresh() }
+        await eventually { Core.count("GET /api/chats") == 1 }
+        w.receive(Record(["type": "code.session.updated", "chatId": "c", "controllerRevision": 4,
+                          "connection": "offline", "controller": ["kind": "macos", "id": "studio"]]))
+        Core.gate.signal()
+        await late.value
+        let live = try XCTUnwrap(w.chats.first).execution
+        XCTAssertEqual(live.number("controllerRevision"), 4)
+        XCTAssertEqual(live.text("connection"), "offline")
+        XCTAssertEqual(live.object("controller").id, "studio")
+
+        // A server without control revisions still needs to show a signed-out device.
+        Core.answer("GET /api/chats", 200, #"{"chats":[{"id":"c","execution":{"kind":"device","connection":"revoked"}}]}"#)
+        await w.refresh()
+        XCTAssertEqual(w.chats.first?.execution.text("connection"), "revoked")
+    }
+
+    func testRetireDropsAnInFlightList() async throws {
+        let w = try workspace()
+        Core.answer("GET /api/chats", 200, #"{"chats":[{"id":"c","title":"Shared"}]}"#)
+        Core.held = "/api/chats"
+        let late = Task { await w.refresh() }
+        await eventually { Core.count("GET /api/chats") == 1 }
+        w.retire()
+        Core.gate.signal()
+        await late.value
+        XCTAssertTrue(w.chats.isEmpty)
+    }
+
+    func testOlderPageCannotOvertakeActiveReload() async throws {
+        let w = try workspace()
+        w.open(Record(["id":"c"]))
+        w.timeline.page(Record(["older":true, "messages":[["entryId":"m", "message":["role":"user", "content":"First"]]]]))
+        Core.answer("GET /api/chats/c", 200, #"{"chat":{"id":"c"},"messages":[{"entryId":"n","message":{"role":"user","content":"Latest"}}]}"#)
+        Core.held = "/api/chats/c"
+        let reload = Task { await w.load("c") }
+        await eventually { Core.count("GET /api/chats/c") == 1 }
+        await w.load("c", older: true)
+        XCTAssertEqual(Core.count("GET /api/chats/c"), 1)
+        XCTAssertTrue(w.historyLoading)
+        Core.gate.signal()
+        await reload.value
+        XCTAssertEqual(w.timeline.posts.map(\.text), ["Latest"])
+        XCTAssertFalse(w.historyLoading)
+    }
+
+    func testReopeningChatInvalidatesPreviousManualReload() async throws {
+        let w = try workspace()
+        let chat = Record(["id":"c"])
+        w.open(chat)
+        Core.held = "/api/chats/c"
+        let late = Task { await w.load("c") }
+        await eventually { Core.count("GET /api/chats/c") == 1 }
+        w.open(Record(["id":"other"]))
+        w.open(chat)
+        type("new draft", chat, in: w)
+        Core.gate.signal()
+        await late.value
+        XCTAssertEqual(w.drafts["c"]?.text, "new draft")
+        XCTAssertNil(w.error)
+    }
 }

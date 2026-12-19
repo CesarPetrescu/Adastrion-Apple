@@ -73,11 +73,8 @@ struct ConversationView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $calling, onDismiss: { Task { await workspace.load(chat.id) } }) {
-            if liveChat == chat.id && available && workspace.connected {
-                LiveVoiceView(api: workspace.api, chatID: chat.id).id(chat.id)
-            } else {
-                Text("This chat is no longer available.").padding()
-            }
+            LiveVoiceView(api: workspace.api, chatID: chat.id, available: liveChat == chat.id && available && workspace.connected)
+                .id(chat.id)
         }
         #endif
         .toolbar {
@@ -201,6 +198,7 @@ struct ConversationView: View {
             LazyVStack(alignment:.leading,spacing:20) {
                 if workspace.timeline.before != nil {
                     Button("Load earlier messages") { Task { follow = false; await workspace.load(chat.id,older:true) } }
+                        .disabled(workspace.historyLoading)
                 }
                 if workspace.historyLoading { ProgressView() }
                 let posts = workspace.timeline.posts

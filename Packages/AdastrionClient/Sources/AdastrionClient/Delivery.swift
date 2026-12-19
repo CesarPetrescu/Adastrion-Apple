@@ -56,7 +56,7 @@ public struct Link: Equatable {
     /// `interfaces`: the interface types the path uses, such as "wifi" or "cellular".
     public mutating func update(satisfied: Bool, interfaces: [String]) {
         let next = satisfied ? interfaces.sorted().joined(separator: "+") : ""
-        if satisfied, let path, path != next { generation += 1 }
+        if satisfied, let path, !online || path != next { generation += 1 }
         path = next
         online = satisfied
     }

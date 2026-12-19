@@ -18,6 +18,7 @@ struct TransfersView: View {
     @State private var destination = ""
     @State private var key = UUID()
     @State private var problem: String?
+    @State private var pollProblem: String?
     @State private var importing = false
     @State private var exporting = false
     @State private var export: ExportedFile?
@@ -29,7 +30,7 @@ struct TransfersView: View {
 
     var body: some View {
         List {
-            if let problem { Text(problem).foregroundStyle(.red) }
+            if let problem = problem ?? pollProblem { Text(problem).foregroundStyle(.red) }
             if busy { ProgressView() }
             if !file.isEmpty { selection }
             Section("Workspace /" + directory) {
@@ -74,14 +75,14 @@ struct TransfersView: View {
             Button("Done") { dismiss() }
         }
         .task { browse("") }
-        .task(id:pending) {
+        .task(id:pending ? workspace.link.generation : nil) {
             guard pending else { return }
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for:.seconds(3))
                     if !busy { try await history(polling:true) }
                 } catch {
-                    if !Task.isCancelled { problem = error.localizedDescription }
+                    if !Task.isCancelled { pollProblem = error.localizedDescription }
                     return
                 }
             }
@@ -182,7 +183,10 @@ struct TransfersView: View {
         let current = request
         let result = try await workspace.api.call(root + "/file-transfers").records("transfers")
         try Task.checkCancellation()
-        if !polling || (!busy && current == request) { transfers = result }
+        if !polling || (!busy && current == request) {
+            transfers = result
+            pollProblem = nil
+        }
     }
     @State private var request = UUID()
     private func listing(_ path: String) async throws {

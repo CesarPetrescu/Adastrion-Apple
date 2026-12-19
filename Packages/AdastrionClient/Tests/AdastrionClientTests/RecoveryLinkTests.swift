@@ -53,6 +53,11 @@ final class RecoveryLinkTests: XCTestCase {
         link.update(satisfied: true, interfaces: ["cellular"])
         XCTAssertEqual(link.generation, 2)
         XCTAssertTrue(link.online)
+        link.update(satisfied: false, interfaces: [])
+        link.update(satisfied: true, interfaces: [])
+        XCTAssertEqual(link.generation, 3, "A new usable path may have no recognized interface")
+        link.update(satisfied: true, interfaces: [])
+        XCTAssertEqual(link.generation, 3)
     }
 }
 

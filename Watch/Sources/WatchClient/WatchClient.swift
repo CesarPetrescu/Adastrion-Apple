@@ -14,7 +14,7 @@ struct Row: Identifiable {
     func object(_ key:String) -> Row { Row(data[key] as? [String:Any] ?? [:]) }
     func rows(_ key:String) -> [Row] { (data[key] as? [[String:Any]] ?? []).map(Row.init) }
     var standalone: Bool {
-        UUID(uuidString:id) != nil && ["execution","agentProfileId","parentChatId","agentTaskId","continuousRunId","workItemId"].allSatisfy { data[$0] == nil || data[$0] is NSNull }
+        UUID(uuidString:id) != nil && ["execution","agentProfileId","parentChatId","agentTaskId","continuousRunId","workItemId","researchRunId"].allSatisfy { data[$0] == nil || data[$0] is NSNull }
     }
     var content:String {
         let message = object("message")

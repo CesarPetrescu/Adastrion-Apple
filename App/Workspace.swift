@@ -26,7 +26,14 @@ final class Workspace {
     var admissionOpen = false
     var selected: String? {
         didSet {
-            if selected != oldValue { historyTask?.cancel(); timeline = Transcript(); status = "" }
+            if selected != oldValue {
+                generation = UUID()
+                historyTask?.cancel()
+                historyLoading = false
+                historyFailed = false
+                timeline = Transcript()
+                status = ""
+            }
         }
     }
     var watchedDevice: String?
@@ -182,6 +189,7 @@ final class Workspace {
     var historyFailed = false
     private var generation = UUID()
     private var reloadID = UUID()
+    private var historyID = UUID()
     private var frameCount = 0
     private var historyTask: Task<Void, Never>?
     private var indexTask: Task<Void, Never>?
@@ -230,6 +238,9 @@ final class Workspace {
     /// The API stays open for the sign-out request; `close()` ends that too.
     func retire() {
         detachDrafts()
+        generation = UUID()
+        reloadID = UUID()
+        checks.removeAll()
         historyTask?.cancel()
         indexTask?.cancel()
         retries.values.forEach { $0.cancel() }
@@ -288,7 +299,11 @@ final class Workspace {
             self.projects = projects.records("projects")
             self.models = models.records("models")
             defaults = models.object("defaults")
-            let listed = rows.records("chats").filter { !$0.id.isEmpty }
+            let known = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let listed = rows.records("chats").filter { !$0.id.isEmpty }.map { chat in
+                guard chat.execution.number("controllerRevision") != nil else { return chat }
+                return CodeSession.newer(known[chat.id], chat) ?? chat
+            }
             // A list read can predate a chat opened meanwhile: only Core's answer for that chat removes it and its draft.
             let unlisted = chats.filter { chat in (chat.id == selected || drafts[chat.id] != nil) && !listed.contains { $0.id == chat.id } }
             chats = listed + unlisted
@@ -399,19 +414,23 @@ final class Workspace {
 
     func load(_ id: String, older: Bool = false) async {
         guard selected == id else { return }
-        let stamp = generation, count = frameCount
         var query = ["limit":"80"]
-        if older, let before = timeline.before { query["before"] = before }
+        if older {
+            guard !historyLoading, let before = timeline.before else { return }
+            query["before"] = before
+        }
+        let stamp = generation, count = frameCount, request = UUID()
+        historyID = request
         historyLoading = true
         if !older { historyFailed = false }
-        defer { if generation == stamp { historyLoading = false } }
+        defer { if historyID == request { historyLoading = false } }
         do {
             let response = try await api.call("/api/chats/\(id)", query: query)
-            guard selected == id, stamp == generation, !Task.isCancelled else { return }
+            guard selected == id, stamp == generation, request == historyID, !Task.isCancelled else { return }
             if count == frameCount && !older { update(response.object("chat")) }
             timeline.page(response, older: older, acceptState: count == frameCount)
         } catch {
-            guard stamp == generation, !Task.isCancelled else { return }
+            guard selected == id, stamp == generation, request == historyID, !Task.isCancelled else { return }
             if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) }
             if !older && selected == id { historyFailed = true }
             // Offline already shows in the chat's banner and empty state; an alert on every chat opened adds nothing.

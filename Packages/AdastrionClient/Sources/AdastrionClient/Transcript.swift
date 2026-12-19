@@ -112,6 +112,7 @@ public struct Transcript {
     public private(set) var questions: [Record] = []
     public private(set) var running = false
     public private(set) var activity = ""
+    private var loadedEarlier = false
     private var streamingID: String?
     private var parts: [Int: String] = [:]
     private var calls: [String: String] = [:]
@@ -165,7 +166,13 @@ public struct Transcript {
         // a saved message is its entry: an entry already shown stays as it is, while two messages Pi stamped with one time
         // both show (on one page or across pages), the later-read one's id naming its entry
         let key = { (post: Post) in post.entry.isEmpty ? post.id : post.entry }
-        var seen = Set(older ? history.map(key) : []), ids = Set(older ? history.map(\.id) : [])
+        // Preserve pages the reader requested only if the new tail overlaps the same history.
+        var kept = older ? history : []
+        if !older, loadedEarlier, detail.flag("older"), let first = entries.first?.text("entryId"), !first.isEmpty,
+           let overlap = history.firstIndex(where: { $0.entry == first }) {
+            kept = Array(history[..<overlap])
+        }
+        var seen = Set(kept.map(key)), ids = Set(kept.map(\.id))
         let rows = entries.compactMap { item -> Post? in
             var row = Post(item.object("message"), fallback: item.text("entryId"))
             row.entry = item.text("entryId")
@@ -180,8 +187,10 @@ public struct Transcript {
                 state(detail.object("run"))
                 if !running { resetTail() }
             }
-            history = rows
+            history = kept + rows
         }
+        loadedEarlier = older || !kept.isEmpty
+        if !older && !kept.isEmpty { return }
         before = detail.flag("older") ? entries.first?.text("entryId") : nil
     }
 
@@ -264,16 +273,18 @@ public struct Transcript {
 
 /// Compare motion inside the scroll view separately from the height of a streaming message.
 public struct TranscriptViewport: Equatable, Sendable {
+    private let size: CGSize
     let offset: CGFloat
     public let atBottom: Bool
 
     public init(bounds: CGRect, height: CGFloat) {
+        size = bounds.size
         offset = bounds.minY
         atBottom = height - bounds.maxY <= 0.25
     }
 
     public func follows(after previous: Self?, following: Bool) -> Bool {
-        guard let previous else { return following }
+        guard let previous, size == previous.size else { return following }
         if offset < previous.offset && !atBottom { return false }
         if offset > previous.offset && atBottom { return true }
         return following

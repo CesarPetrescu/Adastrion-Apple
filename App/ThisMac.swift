@@ -31,7 +31,6 @@ final class ThisMac {
     var accepted: Bool { state?.signedIn == true && state?.confirmedAt != nil }
     /// The folders as they count on this Mac now: a grant turned off here shows off, with any sync failure.
     var folders: [CodeHost.FolderStatus] { status.folders }
-    var running: Int { status.sessions.filter { $0.running }.count }
     /// Sessions with a prompt admitted, Pi starting or a run: what Stop can stop.
     var busy: Int { status.sessions.filter { $0.busy }.count }
 
@@ -292,7 +291,7 @@ struct ThisMacView: View {
             LabeledContent("Server", value: mac.state?.server ?? "")
             if mac.status.agentLimit > 0 {
                 LabeledContent("Agents") {
-                    Text("\(mac.status.sessions.filter { $0.busy }.count) of \(mac.status.agentLimit) active · \(mac.status.waiting) waiting")
+                    Text("\(mac.busy) of \(mac.status.agentLimit) active · \(mac.status.waiting) waiting")
                 }
             }
             LabeledContent("Connection") { Pill(text: mac.status.connection, color: mac.status.online ? .green : .orange) }
@@ -337,7 +336,7 @@ struct ThisMacView: View {
                     Label(s.folder, systemImage: "chevron.left.forwardslash.chevron.right")
                     Spacer()
                     if s.questions > 0 { Pill(text: "\(s.questions) waiting", color: .blue) }
-                    Pill(text: s.running ? "Running" : "Idle", color: s.running ? .green : .secondary)
+                    Pill(text: s.running ? "Running" : s.busy ? "Pending" : "Idle", color: s.running ? .green : s.busy ? .orange : .secondary)
                 }
             }
             Button("Stop all work", systemImage: "stop.circle", role: .destructive) { mac.stopAll() }.disabled(mac.busy == 0)
@@ -351,7 +350,7 @@ struct ThisMacMenu: View {
     var body: some View {
         if mac.accepted {
             Text("\(mac.state?.deviceName ?? "This Mac") · \(mac.status.connection)")
-            Text("\(mac.running) running · \(mac.status.sessions.count) sessions")
+            Text("\(mac.busy) active · \(mac.status.sessions.count) sessions")
         } else {
             Text("This Mac is not hosting Code work")
         }
@@ -369,7 +368,7 @@ struct ThisMacMenu: View {
 struct ThisMacMenuIcon: View {
     private let mac = ThisMac.shared
     var body: some View {
-        Image(systemName: !mac.accepted || mac.status.online ? (mac.running > 0 ? "chevron.left.forwardslash.chevron.right" : "laptopcomputer")
+        Image(systemName: !mac.accepted || mac.status.online ? (mac.busy > 0 ? "chevron.left.forwardslash.chevron.right" : "laptopcomputer")
                                                              : "laptopcomputer.trianglebadge.exclamationmark")
     }
 }

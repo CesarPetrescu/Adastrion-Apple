@@ -99,7 +99,7 @@ struct Transfers {
         if FileManager.default.fileExists(atPath: file.path) {
             let r = try JSONDecoder().decode(Receipt.self, from: Data(contentsOf: file))
             guard r.chat == chat, r.root == root else { throw denied }
-            guard !r.cancelled, !r.expired else { throw conflict }
+            guard !r.expired, !r.cancelled || method == "files/import-cancel" else { throw conflict }
             receipt = r
         }
         if method == "files/export-read" {
@@ -141,7 +141,7 @@ struct Transfers {
         }
         guard var r = receipt, r.size == size, r.sha256 == sha else { throw conflict }
         if method == "files/import-cancel" {
-            if !r.complete { r.cancelled = true; try save(r); try? FileManager.default.removeItem(at: data) }
+            if !r.complete && !r.cancelled { r.cancelled = true; try save(r); try? FileManager.default.removeItem(at: data) }
             return result(["complete": r.complete])
         }
         if r.complete { return result(["offset": size, "sha256": sha, "size": size]) }

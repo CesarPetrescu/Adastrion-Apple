@@ -166,6 +166,7 @@ private final class VoiceCall: ObservableObject {
 struct LiveVoiceView: View {
     let api: CoreAPI
     let chatID: String
+    let available: Bool
     @StateObject private var call = VoiceCall()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -209,7 +210,11 @@ struct LiveVoiceView: View {
             }
             .navigationTitle("Live voice")
         }
-        .task { await call.start(api, chatID) }
+        // Keep the ended call on screen so a reconnect cannot start the microphone again.
+        .task { if available && !call.ended { await call.start(api, chatID) } }
+        .onChange(of: available, initial: true) {
+            if !available { call.stop("This chat is no longer available.") }
+        }
         .onDisappear { call.stop() }
         .onChange(of: phase) { _, value in if value == .background { call.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in

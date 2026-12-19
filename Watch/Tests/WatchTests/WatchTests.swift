@@ -18,6 +18,8 @@ final class WatchTests:XCTestCase {
     func testHideManagedWork() {
         let id = UUID().uuidString
         XCTAssertTrue(Row(["id":id]).standalone)
+        XCTAssertTrue(Row(["id":id,"researchRunId":NSNull()]).standalone)
+        XCTAssertFalse(Row(["id":id,"researchRunId":UUID().uuidString]).standalone)
         XCTAssertFalse(Row(["id":id,"execution":["kind":"device"]]).standalone)
         XCTAssertFalse(Row(["id":id,"method":"input","supervision":["state":"agent"]]).answerable)
         XCTAssertTrue(Row(["id":id,"method":"confirm"]).answerable)

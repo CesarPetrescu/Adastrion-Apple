@@ -18,6 +18,25 @@ final class TranscriptTests: XCTestCase {
         XCTAssertFalse(view(399.5, 999.5).follows(after: reading, following: false))
     }
 
+    func testResizeKeepsFollowMode() {
+        func view(_ y: CGFloat, _ width: CGFloat, _ height: CGFloat, content: CGFloat = 1000) -> TranscriptViewport {
+            TranscriptViewport(bounds: CGRect(x: 0, y: y, width: width, height: height), height: content)
+        }
+        let bottom = view(400, 780, 600)
+        let narrow = view(350, 520, 650, content: 1200)
+        XCTAssertTrue(narrow.follows(after: bottom, following: true), "Reflow while resizing is not a scroll up")
+        XCTAssertFalse(bottom.follows(after: narrow, following: false), "Resizing back keeps the reader detached")
+        XCTAssertFalse(view(349.5, 520, 650, content: 1200).follows(after: narrow, following: true))
+
+        let phone = view(400, 390, 600), keyboard = view(400, 390, 300), pinned = view(700, 390, 300)
+        XCTAssertTrue(keyboard.follows(after: phone, following: true))
+        XCTAssertTrue(pinned.follows(after: keyboard, following: true))
+        XCTAssertTrue(phone.follows(after: pinned, following: true))
+        let reading = view(200, 390, 600), typing = view(200, 390, 300)
+        XCTAssertFalse(typing.follows(after: reading, following: false))
+        XCTAssertFalse(reading.follows(after: typing, following: false))
+    }
+
     func testCoreFileBlocksAndImageNotesLeaveUserText() {
         let agent = "Look\n\n<attachments>\n- /chat/uploads/0a1b2c3d-spec.pdf (1234 bytes, application/pdf)\n- /chat/uploads/0a1b2c3e-a b.txt (5 bytes, text/plain)\n</attachments>\n\n[Image: original 2048x1536, displayed at 2000x1500.]"
         XCTAssertEqual(Post.splitAttachments(agent).text, "Look")
@@ -66,6 +85,30 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(t.posts.map(\.text), ["Hello"])
         t.page(Record(["messages":[["entryId":"a", "message":["role":"user","timestamp":1, "content":"Hi"]]]]), older:true)
         XCTAssertEqual(t.posts.map(\.text), ["Hi","Hello"])
+    }
+
+    func testReloadKeepsEarlierSearchResultsOnlyWithOverlappingHistory() {
+        func entry(_ id: String, _ text: String, _ stamp: Int) -> [String:Any] {
+            ["entryId":id, "message":["role":"user", "timestamp":stamp, "content":text]]
+        }
+        var t = Transcript()
+        let first = entry("a", "Trail notes", 1), second = entry("b", "Old title", 1)
+        let latest = entry("c", "Latest", 2)
+        t.page(Record(["older":true, "messages":[second]]))
+        t.page(Record(["older":true, "messages":[first]]), older:true)
+        let match = t.matches("Trail")
+        t.page(Record(["older":true, "messages":[entry("b", "Updated title", 1), latest]]))
+        XCTAssertEqual(t.posts.map(\.text), ["Trail notes", "Updated title", "Latest"])
+        XCTAssertEqual(t.matches("Trail"), match)
+        XCTAssertEqual(Set(t.posts.map(\.id)).count, 3)
+        XCTAssertEqual(t.before, "a")
+
+        t.page(Record(["older":true, "messages":[entry("d", "Different history", 3)]]))
+        XCTAssertEqual(t.posts.map(\.text), ["Different history"])
+        XCTAssertEqual(t.before, "d")
+        t.page(Record(["older":false, "messages":[latest]]))
+        XCTAssertEqual(t.posts.map(\.text), ["Latest"])
+        XCTAssertNil(t.before)
     }
 
     func testQuestionsAndTools() {

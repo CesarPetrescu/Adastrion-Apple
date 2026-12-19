@@ -44,7 +44,11 @@ final class TransferTests: XCTestCase {
         try run("import-write","out/new.txt","wrong!")
         XCTAssertThrowsError(try run("import-commit"))
         try run("import-cancel")
+        XCTAssertEqual(try run("import-cancel").2["complete"] as? Bool, false, "Retry after losing the cancel reply")
+        XCTAssertThrowsError(try run("import-cancel", "other.txt"))
         XCTAssertThrowsError(try run("import"))
+        XCTAssertThrowsError(try run("import-write"))
+        XCTAssertThrowsError(try run("import-commit"))
         XCTAssertFalse(FileManager.default.fileExists(atPath:cwd + "/out/new.txt"))
     }
     func testNoLinksTraversalOrReplacement() throws {
