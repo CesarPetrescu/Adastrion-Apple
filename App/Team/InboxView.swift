@@ -148,7 +148,7 @@ struct InboxView: View {
                     Text("Waiting behind this review: \(held)").font(.caption)
                 }
                 HStack {
-                    if item.text("kind") == "command" {
+                    if item.text("kind") == "command" && (item.object("context").number("heldPrompts") ?? 0) == 0 {
                         let sent = resent[item.text("commandId")] != nil
                         Button(sent ? "Sent again" : "Retry after review…") { retrying = item }.disabled(sent)
                         Button("Dismiss") { act(.dismiss,item) }.disabled(sent)

@@ -34,6 +34,11 @@ struct ConversationView: View {
             }
             if !workspace.status.isEmpty { Text(workspace.status).font(.caption).padding(6) }
             transcript
+            if !chat.managed && !chat.archived {
+                QueueReviewButton(workspace: workspace, chat: chat, commands: workspace.timeline.deliveries) {
+                    await workspace.load(chat.id)
+                }
+            }
             Divider()
             if let question = workspace.timeline.questions.first, available {
                 QuestionView(workspace:workspace,chat:chat,question:question).id(question.id)
@@ -190,53 +195,43 @@ struct ConversationView: View {
         }.padding(12).background(.bar)
     }
 
-    private var transcript: some View {
-        ScrollViewReader { reader in
-            if finding { findBar }
-            ScrollView {
-                LazyVStack(alignment:.leading,spacing:20) {
-                    if workspace.timeline.before != nil {
-                        Button("Load earlier messages") { Task { follow = false; await workspace.load(chat.id,older:true) } }
-                    }
-                    if workspace.historyLoading { ProgressView() }
-                    let posts = workspace.timeline.posts
-                    if posts.isEmpty && !workspace.historyLoading {
-                        if workspace.historyFailed {
-                            ContentUnavailableView {
-                                Label("Messages didn't load",systemImage:"wifi.slash")
-                            } description: { Text("Check your connection, then try again.") } actions: {
-                                Button("Try again") { Task { await workspace.load(chat.id) } }
-                            }
-                        } else {
-                            ContentUnavailableView("Start the conversation",systemImage:"bubble.left.and.bubble.right",
-                                description:Text(chat.text("model")))
-                        }
-                    }
-                    ForEach(posts) { post in
-                        PostView(api:workspace.api,post:post,chatID:chat.id) { choose($0) }
-                            .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
-                            .id(post.id)
-                    }
-                    if running {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text(workspace.timeline.activity.isEmpty ? "Working…" : workspace.timeline.activity.capitalized)
-                        }.foregroundStyle(.secondary)
-                    }
-                    if !chat.text("lastError").isEmpty { Text(chat.text("lastError")).foregroundStyle(.red) }
-                    Color.clear.frame(height:1).id("end")
+    @ViewBuilder private var transcript: some View {
+        if finding { findBar }
+        TranscriptScroll(follow: $follow, matchID: matchID) {
+            LazyVStack(alignment:.leading,spacing:20) {
+                if workspace.timeline.before != nil {
+                    Button("Load earlier messages") { Task { follow = false; await workspace.load(chat.id,older:true) } }
                 }
-                .frame(maxWidth:780,alignment:.leading).padding(18).frame(maxWidth:.infinity)
+                if workspace.historyLoading { ProgressView() }
+                let posts = workspace.timeline.posts
+                if posts.isEmpty && !workspace.historyLoading {
+                    if workspace.historyFailed {
+                        ContentUnavailableView {
+                            Label("Messages didn't load",systemImage:"wifi.slash")
+                        } description: { Text("Check your connection, then try again.") } actions: {
+                            Button("Try again") { Task { await workspace.load(chat.id) } }
+                        }
+                    } else {
+                        ContentUnavailableView("Start the conversation",systemImage:"bubble.left.and.bubble.right",
+                            description:Text(chat.text("model")))
+                    }
+                }
+                ForEach(posts) { post in
+                    PostView(api:workspace.api,post:post,chatID:chat.id) { choose($0) }
+                        .background(matchID == post.id ? Color.yellow.opacity(0.18) : Color.clear)
+                        .id(post.id)
+                }
+                if running {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(workspace.timeline.activity.isEmpty ? "Working…" : workspace.timeline.activity.capitalized)
+                    }.foregroundStyle(.secondary)
+                }
+                if !chat.text("lastError").isEmpty { Text(chat.text("lastError")).foregroundStyle(.red) }
             }
-            .scrollDismissesKeyboard(.interactively)
-            // Lazy rows and late-loading photos change height after a jump to "end"; the anchor keeps the newest message in view.
-            .defaultScrollAnchor(follow ? .bottom : .top)
-            .onChange(of:matchID) {
-                if let matchID { reader.scrollTo(matchID,anchor:.center) }
-            }
-            .onChange(of:workspace.scrollEvent) { _,_ in if follow { reader.scrollTo("end",anchor:.bottom) } }
-            .onChange(of:follow) { _,enabled in if enabled { reader.scrollTo("end",anchor:.bottom) } }
+            .frame(maxWidth:780,alignment:.leading).padding(18).frame(maxWidth:.infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var findBar: some View {
@@ -310,7 +305,6 @@ struct ConversationView: View {
                     .lineLimit(1...6).textFieldStyle(.plain).padding(12)
                     .background(.quaternary.opacity(0.55),in:RoundedRectangle(cornerRadius:15))
                 Button {
-                    follow = true
                     Task { await workspace.send(chat) }
                 } label: { Image(systemName:"arrow.up.circle.fill").font(.system(size:32)).frame(width:44,height:44) }
                     .keyboardShortcut(.return,modifiers:.command)
@@ -483,5 +477,90 @@ private struct ChatBlocks: View {
     private func alignment(_ columns:[ChatBlock.Column], _ c:Int) -> HorizontalAlignment {
         guard columns.indices.contains(c) else { return .leading }
         switch columns[c] { case .left: return .leading; case .center: return .center; case .right: return .trailing }
+    }
+}
+
+/// Shared by the transcript and Code details. The server verifies the displayed IDs again under the chat lock.
+struct QueueReviewButton: View {
+    let workspace: Workspace
+    let chat: Record
+    let commands: [Record]
+    let reload: @MainActor () async -> Void
+    @State private var showing = false
+    @State private var decision: (title: String, message: String, request: Change)?
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var texts: [String:String] = [:]
+
+    var body: some View {
+        if let queue = HeldQueue(commands,chat:chat.id) {
+            Button("Review held messages (\(queue.saved.count))") { showing = true }
+                .buttonStyle(.bordered)
+                .sheet(isPresented:$showing) {
+                    NavigationStack {
+                        List {
+                            if let failure { Text(failure).foregroundStyle(.red) }
+                            let offline = chat.isCode && CodeSession.connection(chat.execution) != "online"
+                            if offline {
+                                Text(chat.execution.text("connection") == "revoked"
+                                     ? "Computer signed out. Copy your messages before starting a new session."
+                                     : "Reconnect the original computer and folder to continue.")
+                            }
+                            Section("Interrupted") {
+                                ForEach(commands.filter { queue.reviews.contains($0.id) }) { row in
+                                    message(row)
+                                    if row.text("kind") == "prompt" {
+                                        Button("Retry after review") {
+                                            do { decision = ("Retry", "The retry goes behind the saved messages. Check for actions that already ran.", try queue.retry(row)) }
+                                            catch { failure = error.localizedDescription }
+                                        }.disabled(offline)
+                                    }
+                                }
+                            }
+                            Section("On hold") {
+                                ForEach(Array(commands.reversed()).filter { queue.saved.contains($0.id) }) { row in message(row) }
+                            }
+                            Button("Resume queue") {
+                                decision = ("Resume queue", "Dismiss \(queue.reviews.count) interruptions and send \(queue.saved.count) saved messages in order. Interrupted work won’t be repeated.", queue.resolve(discard:false))
+                            }.disabled(offline)
+                            Button("Discard unsent",role:.destructive) {
+                                decision = ("Discard unsent", "Discard \(queue.saved.count) unsent messages? Interrupted work will still need review.", queue.resolve(discard:true))
+                            }
+                        }
+                        .disabled(busy)
+                        .navigationTitle("Message delivery")
+                        .toolbar { Button("Close") { showing = false } }
+                        .onChange(of:queue) { _,_ in decision = nil }
+                        .confirmationDialog("Confirm queue decision", isPresented: Binding(get:{decision != nil},set:{if !$0 {decision = nil}}), presenting:decision) { action in
+                            Button(action.title,role:action.title == "Discard unsent" ? .destructive : nil) {
+                                busy = true
+                                Task {
+                                    defer { busy = false }
+                                    do { _ = try await action.request.send(using:workspace.api); showing = false }
+                                    catch { failure = error.localizedDescription }
+                                    await reload()
+                                }
+                            }
+                        } message: { action in Text(action.message) }
+                    }
+                }
+        }
+    }
+
+    private func message(_ command: Record) -> some View {
+        VStack(alignment:.leading) {
+            Text(command.text("source")).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim:texts[command.id] ?? command.text("text")).textSelection(.enabled)
+            if texts[command.id] == nil {
+                Button("Read full message") {
+                    Task {
+                        do {
+                            let full = try await DeliveryAction.read.change(for:command,in:chat.id).send(using:workspace.api)
+                            texts[command.id] = full.text("text")
+                        } catch { failure = error.localizedDescription }
+                    }
+                }.buttonStyle(.borderless)
+            }
+        }
     }
 }

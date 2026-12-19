@@ -105,6 +105,7 @@ public struct Transcript {
     public private(set) var history: [Post] = []
     public private(set) var live: [Post] = []
     public private(set) var before: String?
+    public private(set) var deliveries: [Record] = []
     public private(set) var questions: [Record] = []
     public private(set) var running = false
     public private(set) var activity = ""
@@ -156,6 +157,7 @@ public struct Transcript {
     }
 
     public mutating func page(_ detail: Record, older: Bool = false, acceptState: Bool = true) {
+        if !older && acceptState { deliveries = detail.records("commands") }
         let entries = detail.records("messages")
         // a saved message is its entry: an entry already shown stays as it is, while two messages Pi stamped with one time
         // both show (on one page or across pages), the later-read one's id naming its entry
@@ -189,6 +191,12 @@ public struct Transcript {
 
     public mutating func frame(_ frame: Record) {
         switch frame.text("type") {
+        case "command.updated":
+            let command = frame.object("command")
+            guard !command.id.isEmpty else { return }
+            deliveries.removeAll { $0.id == command.id }
+            deliveries.insert(command,at:0)
+            if deliveries.count > 100 { deliveries.removeLast() }
         case "run.snapshot":
             resetTail()
             state(frame.object("run"))
@@ -248,5 +256,23 @@ public struct Transcript {
             upsert(Post(row))
         default: break
         }
+    }
+}
+
+/// Compare motion inside the scroll view separately from the height of a streaming message.
+public struct TranscriptViewport: Equatable, Sendable {
+    let offset: CGFloat
+    public let atBottom: Bool
+
+    public init(bounds: CGRect, height: CGFloat) {
+        offset = bounds.minY
+        atBottom = height - bounds.maxY <= 0.25
+    }
+
+    public func follows(after previous: Self?, following: Bool) -> Bool {
+        guard let previous else { return following }
+        if offset < previous.offset && !atBottom { return false }
+        if offset > previous.offset && atBottom { return true }
+        return following
     }
 }

@@ -12,14 +12,15 @@ struct TemporaryView: View {
     @State private var socket: URLSessionWebSocketTask?
     @State private var privacy = false
     @State private var now = Date()
+    @State private var follow = true
 
     private var agent: Bool { session.mode == "agent" }
 
     var body: some View {
         VStack(spacing:0) {
-            ScrollView {
+            TranscriptScroll(follow: $follow) {
                 VStack(alignment:.leading,spacing:16) { content }.padding()
-            }.defaultScrollAnchor(.bottom)
+            }.onChange(of: session.phase == .new) { if session.phase == .new { follow = true } }
             Divider()
             composer.padding()
         }

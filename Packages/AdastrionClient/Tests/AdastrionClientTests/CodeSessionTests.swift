@@ -109,6 +109,18 @@ final class CodeSessionTests: XCTestCase {
         XCTAssertEqual(CodeSession.delivery([saved], confirmed: [], connection: "revoked", device: "Studio", folder: nil).first?.label,
                        "The device was signed out: this message will not be sent")
 
+        var timeline = Transcript()
+        timeline.page(Record(["commands":commands.map(\.fields)]))
+        let queue = try XCTUnwrap(HeldQueue(timeline.deliveries,chat:chatID))
+        XCTAssertEqual(queue.saved,[ids[0]])
+        XCTAssertEqual(queue.reviews,[ids[2]])
+        XCTAssertEqual(queue.resolve(discard:false).path,"/api/chats/\(chatID)/queue-review")
+        XCTAssertEqual(queue.resolve(discard:true).body?["action"] as? String,"discard")
+        XCTAssertNotNil(try queue.retry(commands[2]).body?["queue"])
+        XCTAssertThrowsError(try queue.retry(commands[4]))
+        XCTAssertNil(HeldQueue(commands,chat:UUID().uuidString))
+        timeline.frame(Record(["type":"command.updated","command":commands[0].merging(["state":"cancelled"]).fields]))
+        XCTAssertNil(HeldQueue(timeline.deliveries,chat:chatID))
         let read = try DeliveryAction.read.change(for: commands[0], in: chatID)
         XCTAssertEqual([read.method, read.path], ["GET", "/api/chats/\(chatID)/commands/\(ids[0])"])
         let retry = try DeliveryAction.retry.change(for: commands[2], in: chatID)

@@ -180,7 +180,6 @@ final class Workspace {
     var historyLoading = false
     /// The last full load of the open chat failed (offline, server error): the view says so instead of "Start the conversation".
     var historyFailed = false
-    var scrollEvent = 0
     private var generation = UUID()
     private var reloadID = UUID()
     private var frameCount = 0
@@ -411,7 +410,6 @@ final class Workspace {
             guard selected == id, stamp == generation, !Task.isCancelled else { return }
             if count == frameCount && !older { update(response.object("chat")) }
             timeline.page(response, older: older, acceptState: count == frameCount)
-            if !older { scrollEvent += 1 }
         } catch {
             guard stamp == generation, !Task.isCancelled else { return }
             if let e = error as? CoreError, [403,404].contains(e.status) { remove(id) }
@@ -475,10 +473,11 @@ final class Workspace {
         case "pi", "run.snapshot", "run.state", "ui.request", "ui.resolved":
             frameCount += 1
             timeline.frame(frame)
-            scrollEvent += 1
             if type == "run.state", !timeline.running { reconcile(id) }
         case "history.changed": reconcile(id)
         case "command.updated":
+            frameCount += 1
+            timeline.frame(frame)
             let command = frame.object("command")
             if ["failed","rejected"].contains(command.text("state")) { status = command.text("message","Message failed. Check this conversation before retrying.") }
         default: break

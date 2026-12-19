@@ -151,6 +151,31 @@ public enum DeliveryAction {
     }
 }
 
+/// Decisions apply only to the exact set displayed when the person confirmed.
+public struct HeldQueue: Equatable {
+    public let chat: String
+    public let saved, reviews: [String]
+    public init?(_ commands: [Record], chat: String) {
+        let active = commands.filter { $0.text("state") == "recovery" || ($0.text("state") == "saved" && $0.text("kind") == "prompt") }
+        guard UUID(uuidString: chat) != nil, active.allSatisfy({
+            $0.text("chatId",chat) == chat && UUID(uuidString:$0.id) != nil && !["atlas","room"].contains($0.text("source"))
+        }) else { return nil }
+        self.chat = chat
+        saved = active.filter { $0.text("state") == "saved" }.map(\.id)
+        reviews = active.filter { $0.text("state") == "recovery" }.map(\.id)
+        if saved.isEmpty || reviews.isEmpty { return nil }
+    }
+    private var snapshot: [String:[String]] { ["saved":saved,"reviews":reviews] }
+    public func resolve(discard: Bool) -> Change {
+        Change("/api/chats/\(chat)/queue-review", "POST", ["action": discard ? "discard" : "resume", "queue": snapshot])
+    }
+    public func retry(_ command: Record) throws -> Change {
+        guard reviews.contains(command.id) else { throw CoreError("Refresh the queue before retrying.") }
+        let change = try DeliveryAction.retry.change(for: command, in: chat)
+        return Change(change.path,"POST",["action":"retry","queue":snapshot])
+    }
+}
+
 public enum CodeSession {
     static func words(_ s: String) -> String {
         let t = s.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)

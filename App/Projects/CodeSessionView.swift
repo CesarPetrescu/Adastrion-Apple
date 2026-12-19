@@ -83,6 +83,13 @@ struct CodeSessionView: View {
             }
             if !rows.isEmpty {
                 Section {
+                    if !session.managed && !session.archived {
+                        QueueReviewButton(workspace: workspace, chat: session, commands: commands) {
+                            reads.acted()
+                            await load()
+                            await workspace.load(chat.id)
+                        }
+                    }
                     ForEach(rows) { delivery($0) }
                 } header: {
                     Text("Message delivery · \(rows.count)" + (rows.contains { $0.review } ? " · review needed" : "")).textCase(nil)
@@ -164,8 +171,8 @@ struct CodeSessionView: View {
             if let note = row.note { Text(note).font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 16) {
                 if texts[row.id] == nil { Button("Read message") { read(row.command) } }
-                if row.retry { Button("Retry after review") { recover(.retry, row.command) } }
-                if row.review { Button("Dismiss", role: .destructive) { dismissing = row.command } }
+                if row.retry && HeldQueue(commands,chat:chat.id) == nil { Button("Retry after review") { recover(.retry, row.command) } }
+                if row.review && (row.command.text("state") == "failed" || HeldQueue(commands,chat:chat.id) == nil) { Button("Dismiss", role: .destructive) { dismissing = row.command } }
             }.buttonStyle(.borderless).font(.callout)
         }.accessibilityIdentifier("code-delivery-" + row.id)
     }

@@ -3,6 +3,21 @@ import XCTest
 @testable import AdastrionClient
 
 final class TranscriptTests: XCTestCase {
+    func testReadWhileStreaming() {
+        func view(_ y: CGFloat, _ height: CGFloat = 1000) -> TranscriptViewport {
+            TranscriptViewport(bounds: CGRect(x: 0, y: y, width: 390, height: 600), height: height)
+        }
+        let bottom = view(400)
+        XCTAssertTrue(view(400, 1200).follows(after: bottom, following: true))
+        let reading = view(399.5)
+        XCTAssertFalse(reading.follows(after: bottom, following: true))
+        let longer = view(399.5, 1200)
+        XCTAssertFalse(longer.follows(after: reading, following: false))
+        XCTAssertFalse(view(599, 1200).follows(after: longer, following: false))
+        XCTAssertTrue(view(600, 1200).follows(after: longer, following: false))
+        XCTAssertFalse(view(399.5, 999.5).follows(after: reading, following: false))
+    }
+
     func testCoreFileBlocksAndImageNotesLeaveUserText() {
         let agent = "Look\n\n<attachments>\n- /chat/uploads/0a1b2c3d-spec.pdf (1234 bytes, application/pdf)\n- /chat/uploads/0a1b2c3e-a b.txt (5 bytes, text/plain)\n</attachments>\n\n[Image: original 2048x1536, displayed at 2000x1500.]"
         XCTAssertEqual(Post.splitAttachments(agent).text, "Look")

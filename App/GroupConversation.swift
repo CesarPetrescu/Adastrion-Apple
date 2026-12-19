@@ -56,7 +56,6 @@ struct GroupConversation: View {
     private var can: Record { room.object("can") }
     private var account: String { workspace.account.id }
     private var active: Bool { phase == .active && page == nil }
-    private var latest: String? { feed.messages.last?.id }
 
     var body: some View {
         VStack(spacing:0) {
@@ -137,27 +136,19 @@ struct GroupConversation: View {
     }
 
     private var history: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment:.leading,spacing:16) {
-                    if !room.text("topic").isEmpty { Text(room.text("topic")).foregroundStyle(.secondary) }
-                    if feed.hasBefore {
-                        Button("Earlier messages") {
-                            follow = false
-                            Task { await refresh(older:true) }
-                        }
+        TranscriptScroll(follow: $follow) {
+            LazyVStack(alignment:.leading,spacing:16) {
+                if !room.text("topic").isEmpty { Text(room.text("topic")).foregroundStyle(.secondary) }
+                if feed.hasBefore {
+                    Button("Earlier messages") {
+                        follow = false
+                        Task { await refresh(older:true) }
                     }
-                    ForEach(feed.messages) { item in
-                        messageRow(item).id(item.id)
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding()
-            }
-            .onChange(of:latest) {
-                if follow, let latest { proxy.scrollTo(latest,anchor:.bottom) }
-            }
-            .onChange(of:follow) {
-                if follow, let latest { proxy.scrollTo(latest,anchor:.bottom) }
-            }
+                }
+                ForEach(feed.messages) { item in
+                    messageRow(item).id(item.id)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding()
         }
     }
 
@@ -281,7 +272,7 @@ struct GroupConversation: View {
                 // the workspace settles the saved draft, even if this view has closed by then
                 do { try await workspace.sendGroup(room,text:body,reply:target,file:file,key:sent) }
                 catch { load(workspace.groupDrafts[id]); throw error }
-                text = ""; staged = nil; reply = nil; key = UUID(); follow = true
+                text = ""; staged = nil; reply = nil; key = UUID()
                 await refresh()
                 return
             }
