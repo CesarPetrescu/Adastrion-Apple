@@ -20,7 +20,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (en, Base);
 			mainGroup = AC0000000000000000000002;
-			packageReferences = (AC000000000000000000000F, AC00000000000000000000D0);
+			packageReferences = (AC000000000000000000000F, AC00000000000000000000D0, AC00000000000000000000D1);
 			productRefGroup = AC0000000000000000000005;
 			projectDirPath = "";
 			projectRoot = "";
@@ -39,7 +39,7 @@
 			dependencies = (AC00000000000000000000AD);
 			fileSystemSynchronizedGroups = (AC0000000000000000000003);
 			name = AdastrionCode;
-			packageProductDependencies = (AC000000000000000000000E, AC00000000000000000000B1);
+			packageProductDependencies = (AC000000000000000000000E, AC00000000000000000000B1, AC00000000000000000000B3);
 			productName = AdastrionCode;
 			productReference = AC0000000000000000000008;
 			productType = "com.apple.product-type.application";
@@ -57,6 +57,9 @@
 		};
 		AC0000000000000000000023 = {isa = PBXTargetDependency; target = AC0000000000000000000006; targetProxy = AC0000000000000000000024; };
 		AC0000000000000000000024 = {isa = PBXContainerItemProxy; containerPortal = AC0000000000000000000001; proxyType = 1; remoteGlobalIDString = AC0000000000000000000006; remoteInfo = AdastrionCode; };
+		AC00000000000000000000D1 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/stasel/WebRTC"; requirement = {kind = revision; revision = bd2581ba9b7303ce058fc29bf8b387736991a930; }; };
+		AC00000000000000000000B3 = {isa = XCSwiftPackageProductDependency; package = AC00000000000000000000D1; productName = WebRTC; };
+		AC00000000000000000000B4 = {isa = PBXBuildFile; productRef = AC00000000000000000000B3; platformFilters = (ios, ); };
 		AC00000000000000000000D0 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = {kind = revision; revision = bef2743ccad93e1c04e70c44cd80252d90d2637f; }; };
 		AC00000000000000000000B1 = {isa = XCSwiftPackageProductDependency; package = AC00000000000000000000D0; productName = Sparkle; };
 		AC00000000000000000000B2 = {isa = PBXBuildFile; productRef = AC00000000000000000000B1; platformFilters = (macos, ); };
@@ -68,7 +71,7 @@
 		AC0000000000000000000017 = {isa = PBXBuildFile; fileRef = AC000000000000000000000D; };
 		AC0000000000000000000018 = {isa = PBXBuildFile; productRef = AC000000000000000000000E; };
 		AC000000000000000000001B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		AC000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018, AC00000000000000000000B2); runOnlyForDeploymentPostprocessing = 0; };
+		AC000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000018, AC00000000000000000000B2, AC00000000000000000000B4); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001E = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC0000000000000000000017); runOnlyForDeploymentPostprocessing = 0; };
 		AC000000000000000000001F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };

@@ -9,6 +9,7 @@ struct ConversationView: View {
     @State private var inspector = false
     @State private var editingAgent: String?
     @State private var liveChat: String?
+    @State private var calling = false
     @State private var settings = false
     @State private var finding = false
     @State private var query = ""
@@ -66,6 +67,13 @@ struct ConversationView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $calling, onDismiss: { Task { await workspace.load(chat.id) } }) {
+            if liveChat == chat.id && available && workspace.connected {
+                LiveVoiceView(api: workspace.api, chatID: chat.id).id(chat.id)
+            } else {
+                Text("This chat is no longer available.").padding()
+            }
+        }
         #endif
         .toolbar {
             if running && available {
@@ -79,7 +87,11 @@ struct ConversationView: View {
                 Text(chat.text("model"))
                 Text(chat.text("harness").uppercased())
                 if liveChat == chat.id && workspace.connected && available && !chat.isCode {
+                    #if os(iOS)
+                    Button("Live voice", systemImage: "waveform") { calling = true }
+                    #else
                     Link("Open chat for Live voice on the web", destination: workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id))
+                    #endif
                 }
                 if available { Button("Chat settings") { settings = true } }
                 ShareLink(item:workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id)) {
