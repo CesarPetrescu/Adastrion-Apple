@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 public struct Post: Identifiable {
     /// `role:timestamp` (a tool result: its call id), which live frames share with the saved message. A second saved
