@@ -220,9 +220,17 @@ struct AccountView: View {
                 ClientView(workspace: workspace, incoming: $incoming) { session.logout() }
                     .id(ObjectIdentifier(workspace))
             } else if session.demo {
+                #if os(macOS)
+                WorkspaceView().toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Leave offline demo") { session.demo = false }
+                    }
+                }
+                #else
                 WorkspaceView().safeAreaInset(edge: .bottom) {
                     Button("Leave offline demo") { session.demo = false }.padding(8)
                 }
+                #endif
             } else if session.loading {
                 ProgressView("Connecting to Adastrion…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let problem = session.stalled {

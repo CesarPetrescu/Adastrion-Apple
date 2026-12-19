@@ -387,6 +387,10 @@ final class AdastrionCodeUITests: XCTestCase {
         #if os(macOS)
         let editor = app.descendants(matching: .any)["composer"].firstMatch
         let send = app.buttons["send-message"]
+        let leave = app.buttons["Leave offline demo"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(leave.waitForExistence(timeout: 10))
+        XCTAssertFalse(leave.frame.intersects(editor.frame), "Leave offline demo overlaps the composer")
         XCTAssertTrue(wait(editor, "isHittable == true", timeout: 10))
         editor.click()
         app.typeText("Explain the unit conversion")
@@ -394,6 +398,8 @@ final class AdastrionCodeUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: .command)
         XCTAssertTrue(wait(send, "isEnabled == false", timeout: 10))
         XCTAssertTrue(app.staticTexts["Explain the unit conversion"].firstMatch.waitForExistence(timeout: 10))
+        leave.click()
+        XCTAssertTrue(demo.waitForExistence(timeout: 10))
         #endif
     }
 
