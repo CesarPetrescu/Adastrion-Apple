@@ -390,9 +390,13 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(leave.waitForExistence(timeout: 10))
         XCTAssertFalse(leave.frame.intersects(editor.frame), "Leave offline demo overlaps the composer")
-        XCTAssertTrue(wait(editor, "isHittable == true", timeout: 10))
         #if os(macOS)
-        editor.click()
+        // The multiline field can report no AX hit point. Click its visible center and verify the actual send.
+        XCTAssertTrue(editor.isEnabled)
+        XCTAssertFalse(editor.frame.isEmpty)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(editor.frame))
+        XCTAssertFalse(send.isEnabled)
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         app.typeText("Explain the unit conversion")
         XCTAssertTrue(wait(send, "isEnabled == true", timeout: 10))
         app.typeKey(.return, modifierFlags: .command)
@@ -400,6 +404,7 @@ final class AdastrionCodeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Explain the unit conversion"].firstMatch.waitForExistence(timeout: 10))
         leave.click()
         #else
+        XCTAssertTrue(wait(editor, "isHittable == true", timeout: 10))
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         XCTAssertLessThanOrEqual(send.frame.maxY, leave.frame.minY)
         editor.tap()
