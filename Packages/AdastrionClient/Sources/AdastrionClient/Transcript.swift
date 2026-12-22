@@ -290,9 +290,8 @@ public struct TranscriptViewport: Equatable, Sendable {
     /// Reserve the space already seen, so a link closing cannot clamp the reader to the new end. It is a third of the
     /// view at most, so some of the reply always stays in sight.
     public func minimumHeight(after previous: Self?, reserved: CGFloat, live: Bool, following: Bool) -> CGFloat {
-        if width != previous?.width || visibleHeight != previous?.visibleHeight {
-            return live && following ? height : 0
-        }
+        // Lines wrap anew at another width. Another height only changes how much may stay reserved.
+        if width != previous?.width { return live && following ? height : 0 }
         let kept = min(max(height, reserved), height + visibleHeight / 3)
         if !following { return min(kept, max(0, offset + visibleHeight + 1)) }
         return live ? kept : 0

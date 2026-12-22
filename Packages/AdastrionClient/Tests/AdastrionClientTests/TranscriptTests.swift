@@ -52,6 +52,12 @@ final class TranscriptTests: XCTestCase {
         let collapsed = TranscriptViewport(bounds: bounds, height: 300)
         XCTAssertEqual(collapsed.minimumHeight(after: first, reserved: 1000, live: true, following: true), 500, "The last line stays in view")
         XCTAssertEqual(collapsed.minimumHeight(after: first, reserved: 1000, live: false, following: false), 500)
+        // Another height, such as a keyboard or a window drag, keeps the space within its own limit.
+        let shorterPane = TranscriptViewport(bounds: CGRect(x: 0, y: 399, width: 390, height: 599), height: 895)
+        XCTAssertEqual(shorterPane.minimumHeight(after: first, reserved: 1000, live: false, following: false), 999)
+        XCTAssertEqual(shorterPane.minimumHeight(after: first, reserved: 1000, live: true, following: true), 1000)
+        let keyboard = TranscriptViewport(bounds: CGRect(x: 0, y: 700, width: 390, height: 300), height: 895)
+        XCTAssertEqual(keyboard.minimumHeight(after: first, reserved: 1000, live: true, following: true), 995)
         let wider = TranscriptViewport(bounds: CGRect(x: 0, y: 0, width: 820, height: 600), height: 640)
         XCTAssertEqual(wider.minimumHeight(after: first, reserved: 1000, live: true, following: true), 640)
     }
