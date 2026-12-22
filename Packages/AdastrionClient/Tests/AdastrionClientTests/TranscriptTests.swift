@@ -49,6 +49,9 @@ final class TranscriptTests: XCTestCase {
         XCTAssertFalse(drag.follows(after: shorter, following: true))
         XCTAssertTrue(shorter.follows(after: drag, following: false))
         XCTAssertEqual(shorter.minimumHeight(after: first, reserved: 1000, live: true, following: false), 1000)
+        let collapsed = TranscriptViewport(bounds: bounds, height: 300)
+        XCTAssertEqual(collapsed.minimumHeight(after: first, reserved: 1000, live: true, following: true), 500, "The last line stays in view")
+        XCTAssertEqual(collapsed.minimumHeight(after: first, reserved: 1000, live: false, following: false), 500)
         let wider = TranscriptViewport(bounds: CGRect(x: 0, y: 0, width: 820, height: 600), height: 640)
         XCTAssertEqual(wider.minimumHeight(after: first, reserved: 1000, live: true, following: true), 640)
     }
