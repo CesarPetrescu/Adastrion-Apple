@@ -4,7 +4,7 @@ import Foundation
 /// What the host calls itself and what the person at this computer accepts before it takes remote work.
 public enum AdastrionHostInfo {
     /// Stored by Core as the device's version (64 characters at most).
-    public static let version = "0.5.5 Swift host"
+    public static let version = "0.5.6 Swift host"
 
     /// Shown with the signed-in account before "yes": if someone else started the sign-in, the answer is no.
     public static let disclosure = [

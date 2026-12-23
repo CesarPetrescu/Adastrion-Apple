@@ -23,16 +23,36 @@ public struct LiveVoice {
     public private(set) var result = ""
     public private(set) var receipt = ""
     public private(set) var interrupted = false
+    /// Core and the answer both accepted the offered video. Only a 1.2 call can have it.
+    public private(set) var video = false
     private var answered = false
+    private var offered: SDP?
+    private var takesVideo = false
+    /// A 1.1 voice call.
     public init() {}
+    /// A 1.2 call, whose answer is checked against this offer.
+    public init(offer: String, video: Bool) throws {
+        guard let sdp = SDP(offer), sdp.offers(video: video) else { throw CoreError("Could not prepare a voice offer.") }
+        offered = sdp
+    }
 
-    public static func start(chat: String, offer: String) -> [String: Any] {
-        ["type": "start", "protocol": "live-1.1", "chatId": chat, "sdp": offer]
+    public static func start(chat: String, offer: String, live12: Bool = false, video: Bool = false) -> [String: Any] {
+        var fields: [String: Any] = ["type": "start", "protocol": live12 ? "live-1.2" : "live-1.1", "chatId": chat, "sdp": offer]
+        if live12 && video { fields["video"] = true }
+        return fields
     }
     public mutating func receive(_ frame: Record) throws {
         switch frame.text("type") {
         case "error": throw CoreError(frame.text("message", "The call ended."))
         case "answer":
+            if let offered {
+                guard !answered, let accepted = SDP(frame.text("sdp"))?.takesVideo(from: offered) else {
+                    throw CoreError("Invalid voice connection.")
+                }
+                takesVideo = accepted
+                answered = true
+                return
+            }
             // Swift can treat CRLF as a single character. Check whole SDP lines on every platform.
             let lines = frame.text("sdp").split(whereSeparator: \.isNewline)
             guard !answered, lines.first == "v=0", lines.contains(where: { $0.hasPrefix("m=audio ") }),
@@ -43,6 +63,7 @@ public struct LiveVoice {
         case "ready":
             guard answered, !ready else { throw CoreError("Voice connection out of order.") }
             ready = true
+            video = takesVideo && frame.flag("video")
         default:
             guard ready else { return }
             switch frame.text("type") {

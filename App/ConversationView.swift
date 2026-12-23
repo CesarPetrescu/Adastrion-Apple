@@ -9,7 +9,8 @@ struct ConversationView: View {
     @State private var inspector = false
     @State private var editingAgent: String?
     @State private var liveChat: String?
-    @State private var calling = false
+    @State private var liveModes: [LiveMode] = []
+    @State private var calling: LiveMode?
     @State private var settings = false
     @State private var finding = false
     @State private var query = ""
@@ -58,8 +59,9 @@ struct ConversationView: View {
             liveChat = nil
             guard workspace.connected, available, !chat.isCode else { return }
             let status = try? await workspace.api.call("/api/voice/status")
-            guard !Task.isCancelled, let status, status.object("conversation").flag("enabled") else { return }
-            liveChat = chat.id
+            guard !Task.isCancelled, let status else { return }
+            liveModes = LiveMode.offered(status)
+            liveChat = liveModes.isEmpty ? nil : chat.id
         }
         .task(id: editingAgent == chat.id && !draft.empty && available && !running && workspace.connected && chat.mayPrepareAgent ? chat.id : nil) {
             guard editingAgent == chat.id, !draft.empty, available, !running, workspace.connected, chat.mayPrepareAgent else { return }
@@ -72,8 +74,9 @@ struct ConversationView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $calling, onDismiss: { Task { await workspace.load(chat.id) } }) {
-            LiveVoiceView(api: workspace.api, chatID: chat.id, available: liveChat == chat.id && available && workspace.connected)
+        .sheet(item: $calling, onDismiss: { Task { await workspace.load(chat.id) } }) { mode in
+            LiveVoiceView(api: workspace.api, chatID: chat.id, mode: mode, videoElsewhere: !mode.video && liveModes.contains(where: \.video),
+                          available: liveChat == chat.id && available && workspace.connected)
                 .id(chat.id)
         }
         #endif
@@ -90,7 +93,7 @@ struct ConversationView: View {
                 Text(chat.text("harness").uppercased())
                 if liveChat == chat.id && workspace.connected && available && !chat.isCode {
                     #if os(iOS)
-                    Button("Live voice", systemImage: "waveform") { calling = true }
+                    ForEach(liveModes) { mode in Button(mode.title, systemImage: mode.symbol) { calling = mode } }
                     #else
                     Link("Open chat for Live voice on the web", destination: workspace.api.origin.url.appendingPathComponent("c").appendingPathComponent(chat.id))
                     #endif
@@ -108,6 +111,8 @@ struct ConversationView: View {
                 Button("Reload conversation") { Task { await workspace.load(chat.id) } }
                 Toggle("Follow new messages",isOn:$follow)
             } label: { Label("Chat actions",systemImage:"ellipsis.circle") }
+                // A shared call leaves the chat in reach, and a second sheet would wait behind it.
+                .disabled(calling != nil)
         }
         .sheet(isPresented:$chatTools) { ChatToolsView(workspace:workspace,chat:chat) }
         .sheet(isPresented:Binding(get:{ workspace.toolsOpen == chat.id },set:{ workspace.toolsOpen = $0 ? chat.id : nil }),
@@ -293,7 +298,7 @@ struct ConversationView: View {
                 }
             }
             HStack(alignment:.bottom, spacing:6) {
-                AttachmentButton(workspace:workspace,chat:chat)
+                AttachmentButton(workspace:workspace,chat:chat).disabled(calling != nil)
                 let editor = workspace.composerEpoch[chat.id, default: 0]
                 TextField("Message",text:Binding(get:{draft.text}, set:{ text in
                     workspace.typeMessage(text, in: chat, editor: editor)
