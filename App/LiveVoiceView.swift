@@ -565,8 +565,8 @@ struct LiveVoiceView: View {
     }
 
     @ViewBuilder private var shareControls: some View {
-        Button("Stop sharing", systemImage: "stop.fill") {
-            call.stopSharing("Sharing stopped. Live may still refer to what it already saw in this call.")
+        Button(call.share.live ? "Stop sharing" : "Cancel", systemImage: "stop.fill") {
+            call.stopSharing(call.share.live ? "Sharing stopped. Live may still refer to what it already saw in this call." : "")
         }.buttonStyle(.borderedProminent).tint(.red)
         if call.preview != nil {
             Button("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera") { call.flip() }

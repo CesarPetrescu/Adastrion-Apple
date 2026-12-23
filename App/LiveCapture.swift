@@ -2,6 +2,7 @@
 #if os(iOS)
 import SwiftUI
 import AVFoundation
+import ImageIO
 import ReplayKit
 import AdastrionClient
 import WebRTC

@@ -45,4 +45,16 @@ Use a disposable project and two test accounts for these checks. Keep the comput
 8. With chat alerts enabled, leave a running conversation for another one. Check the banner when the first conversation finishes. Test a valid chat link and reject one from a different host. Confirm that opening a draft link sends nothing.
 9. Verify the signed-in panels with an ordinary account. Confirm that the visible host matches the configured server. Check the editor, browser, research, settings, approvals and group threads against that deployment. Sign out and confirm that another account cannot see the previous session.
 
+### Live 1.2, camera and app sharing
+
+Use a test account on a server that offers Live 1.2, and nothing private in view. A simulator has no camera and proves none of this.
+
+1. Start **Live voice** from chat actions and end it. It should work as before. Then start **Live 1.2 with camera and screen**. The camera indicator of iOS must stay off until you tap **Show camera**.
+2. Deny camera access once. The call should continue and say how to allow it. Allow it in Settings and call again. Check the picture upright in portrait and both landscapes, flip to the front camera and ask Live to read a printed word. Only your own front preview is mirrored.
+3. Mute while the camera is on, then ask Live after **Stop sharing** what it sees now. The green iOS indicator should go out at once and the voice should continue.
+4. Tap **Share this app**, accept the iOS prompt and scroll the chat behind the smaller call. Decline the prompt once. Check that the voice is not cut when the recording starts or stops, and that text is readable to Live in portrait and landscape.
+5. While sharing, open the app switcher, lock the phone, take a phone call, and switch between Wi-Fi and cellular. Sharing must stop each time and never start again by itself.
+6. Repeat with the earpiece, the speaker, wired and Bluetooth headphones. Sharing moves the sound from the earpiece to the speaker and back.
+7. End the call while sharing. Microphone and camera indicators should go out at once. Start another call directly after it.
+
 For actual phone testing, record the installed version and build number separately from simulator results. Real camera permissions, Keychain persistence across restarts, suspension, network changes and locally signed installation all need device checks.
