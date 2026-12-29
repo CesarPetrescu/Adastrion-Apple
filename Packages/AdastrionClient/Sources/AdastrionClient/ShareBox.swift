@@ -48,6 +48,7 @@ public struct SharedDrop: Codable, Identifiable, Equatable, Sendable {
     public var files: [String]
     /// An existing chat, or nil for a new chat (in `project` when set).
     public var chat: String?
+    public var chatOnly: Bool?
     public var project: String?
     /// The sign-in the share sheet offered its chats for. Nil for a file opened before anyone signed in:
     /// that one only ever becomes a new chat.

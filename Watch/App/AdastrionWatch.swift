@@ -208,6 +208,7 @@ private struct WatchChat: View {
     let api: WatchAPI
     @State var id = ""
     @State private var draft = ""
+    @State private var chatOnly = false
     @State private var answer = ""
     @State private var errorText = ""
     @State private var key = UUID().uuidString
@@ -248,6 +249,10 @@ private struct WatchChat: View {
             }
             TextField("Message",text:$draft).onChange(of:draft) { _,_ in key = UUID().uuidString }
             Button("Send") { send() }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            if id.isEmpty {
+                Text(chatOnly ? "Chat only" : "Agent can work with files.").font(.footnote)
+                Button(chatOnly ? "Use Agent instead" : "Use Chat instead") { chatOnly.toggle() }
+            }
             let messages = detail.rows("messages").filter { !$0.content.isEmpty }
             ForEach(messages.indices.reversed().map { $0 },id:\.self) { i in
                 VStack(alignment:.leading,spacing:4) {
@@ -285,7 +290,7 @@ private struct WatchChat: View {
         let content = draft, receipt = key
         act {
             if id.isEmpty {
-                var body = ["mode":"chat"]
+                var body = ["mode":chatOnly ? "chat" : "agent"]
                 if !project.isEmpty { body["projectId"] = project }
                 let c = try await api.call("/api/chats",body).object("chat")
                 guard c.standalone else { throw WatchFailure("Couldn't create a chat.") }

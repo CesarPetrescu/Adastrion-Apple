@@ -83,7 +83,7 @@ struct ClientView: View {
                         } label: { Label("Account", systemImage:"person.crop.circle") }
                     }
                     ToolbarItem {
-                        Button { sheet = .create(project) } label: { Label("New chat",systemImage:"square.and.pencil") }
+                        Button { sheet = .create(project) } label: { Label("New conversation",systemImage:"square.and.pencil") }
                             .keyboardShortcut("n",modifiers:[.command,.shift])
                     }
                 }
@@ -362,7 +362,7 @@ struct ClientView: View {
             }
             .accessibilityIdentifier("filter-project-" + group.id)
             .contextMenu {
-                Button("New chat here") { sheet = .create(group.id) }
+                Button("New conversation here") { sheet = .create(group.id) }
                 Button("Project settings") { sheet = .manage(group) }
             }
         }
@@ -443,6 +443,20 @@ struct ClientView: View {
     }
 }
 
+struct ConversationMode: View {
+    @Binding var mode: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(mode == "agent" ? "Agent can work with files and run commands." : "Chat only · No workspace access")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button(mode == "agent" ? "Use Chat instead" : "Use Agent instead") {
+                mode = mode == "agent" ? "chat" : "agent"
+            }.buttonStyle(.borderless)
+        }
+    }
+}
+
 struct ChatForm: View {
     let workspace: Workspace
     let projectID: String?
@@ -452,7 +466,7 @@ struct ChatForm: View {
     /// A new chat's form offers a temporary one instead (nothing saved, nothing in recents).
     var temporary: (() -> Void)? = nil
     @State private var name = ""
-    @State private var mode = "chat"
+    @State private var mode = "agent"
     @State private var engine = "pi"
     @State private var model = ""
     @State private var thinking = ""
@@ -471,10 +485,6 @@ struct ChatForm: View {
             if createProject || chat != nil { TextField(createProject ? "Project name" : "Chat title",text:$name) }
             if !createProject {
                 if chat == nil {
-                    Picker("Mode",selection:$mode) {
-                        Text("Chat").tag("chat")
-                        Text("Agent").tag("agent")
-                    }.pickerStyle(.segmented)
                     Picker("Engine",selection:$engine) {
                         Text("Pi").tag("pi")
                         Text("DSH").tag("dsh")
@@ -502,6 +512,7 @@ struct ChatForm: View {
                     }
                 }
                 if chat?.isCode != true { Toggle("Use memory",isOn:$memory) }
+                if chat == nil { ConversationMode(mode: $mode) }
             }
             if let temporary {
                 Section {
@@ -510,7 +521,7 @@ struct ChatForm: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(createProject ? "New project" : chat == nil ? "New chat" : "Chat settings")
+        .navigationTitle(createProject ? "New project" : chat == nil ? "New conversation" : "Chat settings")
         .toolbar {
             ToolbarItem(placement:.cancellationAction) { Button("Cancel") { done(nil) }.disabled(saving) }
             ToolbarItem(placement:.confirmationAction) {
@@ -527,7 +538,6 @@ struct ChatForm: View {
             project = projectID ?? ""
             ultra = chat?.flag("ultra") ?? workspace.account.flag("defaultUltra")
             if chat == nil {
-                mode = workspace.account.text("defaultMode","chat")
                 engine = workspace.account.text("defaultHarness","pi")
             }
             if let chat {

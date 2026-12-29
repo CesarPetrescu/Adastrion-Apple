@@ -7,7 +7,7 @@ A native SwiftUI client for Adastrion chats, projects and remote Code sessions o
 ## Try it
 
 1. Check the HTTPS address on the sign-in screen before entering credentials. Your password goes to the selected server. The app saves the session in Keychain when available. Sign out from the account menu to clear local access and unsent drafts.
-2. Open a project or choose **New chat**. Pick Chat or Agent, a model and a reasoning level. Use **+** for photos or documents. The iPhone also supports **Take photo**. Review the attachment before sending. A project conversation and its files may be visible to project members.
+2. Open a project or choose **New conversation**. Agent starts with workspace access. Choose **Use Chat instead** for a conversation without workspace tools. Use **+** for photos or documents. The iPhone also supports **Take photo**. Review the attachment before sending. A project conversation and its files may be visible to project members.
 3. Use **Computers** to see registered computers and folders. Starting Pi or taking control requires an updated server and companion, an online computer and App control for the folder. Older versions provide viewing only. Use **Files and changes** for remote review. Code prompts support images only.
 
 The Mac app can also host Pi. Open **This Mac**, approve the local computer, add a folder, and enable App control for that folder. Atlas delegation is a separate choice. Remote commands run with the computer user's access. Use a disposable repository for initial tests. See [running a Mac host](docs/MAC-HOST.md).

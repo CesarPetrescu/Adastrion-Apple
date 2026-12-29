@@ -11,7 +11,7 @@ import FoundationNetworking
 public struct TemporarySession {
     public enum Phase { case new, starting, ready, ended }
     public private(set) var phase = Phase.new
-    public var mode = "chat"
+    public var mode = "agent"
     public var harness = "pi"
     public private(set) var model = ""
     public var thinking = "off"
@@ -144,6 +144,7 @@ public struct TemporarySession {
 
     /// Back to the start screen; read the status again.
     public mutating func again() {
+        mode = "agent"
         phase = .new
         notice = ""
         failure = ""

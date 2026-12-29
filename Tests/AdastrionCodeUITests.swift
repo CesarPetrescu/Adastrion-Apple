@@ -20,6 +20,9 @@ final class AdastrionCodeUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.command, .shift])
         XCTAssertTrue(app.buttons["Create"].firstMatch.waitForExistence(timeout: 10))
         let image = XCTAttachment(screenshot: app.screenshot())
+        XCTAssertTrue(app.buttons["Use Chat instead"].waitForExistence(timeout: 5))
+        app.buttons["Use Chat instead"].click()
+        XCTAssertTrue(app.buttons["Use Agent instead"].waitForExistence(timeout: 5))
         image.name = "Mac new chat from project"
         image.lifetime = .keepAlways
         add(image)

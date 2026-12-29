@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 import UserNotifications
-import UniformTypeIdentifiers
 import AdastrionClient
 #if os(macOS)
 import AppKit
@@ -344,8 +343,7 @@ struct HandoffRoutes: ViewModifier {
         if let id = drop.chat {
             chat = try await fetch(id)
         } else {
-            let documents = urls.contains { UTType(filenameExtension:$0.1.pathExtension)?.conforms(to:.image) != true }
-            var fields: [String:Any] = ["mode":documents ? "agent" : workspace.account.text("defaultMode","chat"),
+            var fields: [String:Any] = ["mode":drop.chatOnly == true ? "chat" : "agent",
                                         "harness":workspace.account.text("defaultHarness","pi")]
             if let project = drop.project { fields["projectId"] = project }
             chat = try await workspace.api.call("/api/chats","POST",fields).object("chat")

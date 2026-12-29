@@ -86,10 +86,7 @@ struct TemporaryView: View {
                 }
             }
             if session.phase == .new {
-                Picker("Mode",selection:$session.mode) {
-                    Text("Chat").tag("chat")
-                    Text("Agent").tag("agent")
-                }.pickerStyle(.segmented)
+                ConversationMode(mode: $session.mode)
                 HStack {
                     Picker("Engine",selection:$session.harness) {
                         Text("Pi").tag("pi")

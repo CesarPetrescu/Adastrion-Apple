@@ -195,10 +195,6 @@ struct ChatDefaultsSettings: View {
         Form {
             ActivityRows(activity: activity)
             Section {
-                Picker("Default mode", selection: binding("defaultMode", "chat")) {
-                    Text("Chat").tag("chat")
-                    Text("Agent").tag("agent")
-                }
                 Picker("Default harness", selection: Binding(get: { harness }, set: { setHarness($0) })) {
                     Text("Pi").tag("pi")
                     Text("DeepSeek Harness").tag("dsh")

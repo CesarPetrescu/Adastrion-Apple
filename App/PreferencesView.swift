@@ -6,7 +6,6 @@ struct PreferencesView: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var mode = "chat"
     @State private var harness = "pi"
     @State private var model = ""
     @State private var thinking = ""
@@ -49,10 +48,6 @@ struct PreferencesView: View {
                 #endif
             }
             Section("New chats") {
-                Picker("Mode",selection:$mode) {
-                    Text("Chat").tag("chat")
-                    Text("Agent").tag("agent")
-                }
                 Picker("Engine",selection:$harness) {
                     Text("Pi").tag("pi")
                     Text("DSH").tag("dsh")
@@ -98,7 +93,6 @@ struct PreferencesView: View {
         .onAppear {
             let user = workspace.account
             name = user.text("name")
-            mode = user.text("defaultMode","chat")
             harness = user.text("defaultHarness","pi")
             model = user.text("defaultModel")
             thinking = user.text("defaultThinking")
@@ -115,7 +109,7 @@ struct PreferencesView: View {
             defer { saving = false }
             var fields: [String:Any] = [:]
             let user = workspace.account
-            for (key,value) in ["name":name, "defaultMode":mode, "defaultHarness":harness, "defaultModel":model,
+            for (key,value) in ["name":name, "defaultHarness":harness, "defaultModel":model,
                                 "defaultThinking":thinking, "visuals":visuals, "timeZone":timeZone]
                 where !value.isEmpty && user.text(key) != value { fields[key] = value }
             if user.flag("defaultUltra") != ultra { fields["defaultUltra"] = ultra }

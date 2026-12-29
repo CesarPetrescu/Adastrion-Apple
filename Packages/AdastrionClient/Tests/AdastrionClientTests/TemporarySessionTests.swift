@@ -14,7 +14,7 @@ final class TemporarySessionTests: XCTestCase {
         XCTAssertFalse(s.start())
         s.status(frame(["enabled": true, "models": [["id": "SmartModel", "label": "Smart · local", "thinkingLevels": ["low", "high"], "piOnly": true]]]))
         XCTAssertEqual([s.model, s.thinking, s.harness], ["SmartModel", "low", "pi"])
-        s.mode = "agent"
+        XCTAssertEqual(s.mode, "agent")
         XCTAssertTrue(s.start())
         let start = s.receive(frame(["type": "hello", "models": []]))
         XCTAssertEqual(start.first?["type"] as? String, "start")
@@ -40,7 +40,9 @@ final class TemporarySessionTests: XCTestCase {
         XCTAssertEqual(s.phase, .ended)
         XCTAssertTrue(s.transcript.posts.isEmpty)
         XCTAssertEqual(s.notice, "Private request refused.")
+        s.mode = "chat"
         s.again()
+        XCTAssertEqual(s.mode, "agent")
         XCTAssertEqual(s.phase, .new)
         XCTAssertNil(s.enabled)
     }

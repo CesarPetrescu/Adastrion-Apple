@@ -8,6 +8,7 @@ struct LinkView: View {
     @State var address: String
     @State private var problem: String?
     @State private var busy = false
+    @State private var mode = "agent"
     private var link: ChatLink? { try? ChatLink(address, origin:workspace.api.origin) }
 
     var body: some View {
@@ -32,6 +33,7 @@ struct LinkView: View {
                         LabeledContent("Model", value:options["model"] ?? "Account default")
                         if let effort = options["thinking"] { LabeledContent("Reasoning",value:effort.capitalized) }
                         Text("This creates a personal chat. Your draft stays on this device until you send it.").font(.footnote)
+                        ConversationMode(mode: $mode)
                         Button("Create chat with draft") { open(link) }
                     }
                 }
@@ -56,7 +58,7 @@ struct LinkView: View {
                     finish(chat)
                 case .draft(let text,_,_):
                     var fields = link.options(models:workspace.models)
-                    fields["mode"] = "chat"
+                    fields["mode"] = mode
                     fields["harness"] = "pi"
                     let chat = try await workspace.api.call("/api/chats","POST",fields).object("chat")
                     guard !chat.id.isEmpty, workspace.drafts[chat.id] == nil else {

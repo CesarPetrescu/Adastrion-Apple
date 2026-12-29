@@ -61,12 +61,21 @@ private struct SharePicker: View {
                     }
                     Section {
                         Picker("Add as a draft to",selection:$choice) {
-                            Text("New chat").tag("")
+                            Text("New conversation").tag("")
                             ForEach(targets) { target in
-                                Text(target.project ? "New chat in \(target.title)" : target.title)
+                                Text(target.project ? "New conversation in \(target.title)" : target.title)
                                     .tag((target.project ? "project:" : "chat:") + target.id)
                             }
                         }.pickerStyle(.inline)
+                        if !choice.hasPrefix("chat:") && !loading {
+                            if allowsChat {
+                                Button(drop.chatOnly == true ? "Use Agent instead" : "Use Chat instead") {
+                                    drop.chatOnly = drop.chatOnly != true
+                                }
+                            } else {
+                                Text("Agent handles shared documents.").font(.footnote)
+                            }
+                        }
                     } footer: {
                         Text("Nothing is sent. Open Adastrion Code to review the draft.")
                     }
@@ -135,6 +144,10 @@ private struct SharePicker: View {
             }
         }
         drop.files.append(slot.path)
+    }
+
+    private var allowsChat: Bool {
+        drop.files.allSatisfy { UTType(filenameExtension: ($0 as NSString).pathExtension)?.conforms(to:.image) == true }
     }
 
     private func save() {
