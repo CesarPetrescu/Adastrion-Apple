@@ -19,7 +19,7 @@ jobs:
   check:
     if: github.event.repository.visibility == 'public'
     name: ${{ matrix.platform }}
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -64,7 +64,7 @@ jobs:
 
   host:
     if: github.event.repository.visibility == 'public'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 30
     defaults:
       run:
@@ -92,7 +92,7 @@ jobs:
 
   watch:
     if: github.event.repository.visibility == 'public'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

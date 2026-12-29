@@ -43,7 +43,7 @@ case "$1" in
         unzip -l build/packages/AdastrionCode-unsigned.ipa Payload/AdastrionCode.app/PlugIns/AdastrionShare.appex/AdastrionShare > /dev/null
         ;;
     mac)
-        xcodebuild "${project[@]}" -configuration Release -destination 'platform=macOS,arch=arm64' \
+        xcodebuild "${project[@]}" -configuration Release -destination "platform=macOS,arch=$(uname -m)" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- ARCHS="arm64 x86_64" -quiet build
         app="$products/Release/AdastrionCode.app"
         test -x "$app/Contents/MacOS/AdastrionCode"

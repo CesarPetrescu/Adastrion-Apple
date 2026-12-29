@@ -21,7 +21,7 @@ sys.exit("No available iPhone simulator")
         args+=(-destination "platform=iOS Simulator,id=$device")
         ;;
     mac)
-        args+=(-destination 'platform=macOS,arch=arm64' CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-)
+        args+=(-destination "platform=macOS,arch=$(uname -m)" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-)
         ;;
     *) echo 'Usage: bash scripts/test.sh iphone|mac' >&2; exit 2 ;;
 esac
